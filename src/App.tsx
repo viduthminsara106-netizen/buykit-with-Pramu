@@ -4202,7 +4202,7 @@ function StorefrontApp() {
           activeBottomTab === 'search'
             ? 'px-0 pt-0 pb-4 sm:px-0'
             : activeBottomTab === 'checkout'
-            ? 'px-3 pt-0 pb-4 sm:px-6 sm:pt-3 lg:px-8'
+            ? 'px-0 pt-0 pb-0'
             : 'px-3 py-4 sm:px-6 lg:px-8'
         }`}
       >
@@ -5677,43 +5677,46 @@ function StorefrontApp() {
         )}
       </main>
 
-      {/* Quiet Footer with BuyKit Logo */}
-      <footer className="border-t border-slate-200 bg-white px-6 py-8 text-xs text-slate-500 lg:px-10">
-        <div className="mx-auto flex max-w-[1540px] flex-col items-center justify-between gap-4 sm:flex-row">
-          <div className="flex items-center gap-2.5">
-            <BuyKitLogoBadge size="sm" />
-            <p className="font-semibold text-slate-900">
-              BuyKit with Pramu — Sri Lanka Online Marketplace (LKR)
-            </p>
+      {/* Quiet Footer with BuyKit Logo (Hidden during full-viewport Checkout) */}
+      {activeBottomTab !== 'checkout' && (
+        <footer className="border-t border-slate-200 bg-white px-6 py-8 text-xs text-slate-500 lg:px-10">
+          <div className="mx-auto flex max-w-[1540px] flex-col items-center justify-between gap-4 sm:flex-row">
+            <div className="flex items-center gap-2.5">
+              <BuyKitLogoBadge size="sm" />
+              <p className="font-semibold text-slate-900">
+                BuyKit with Pramu — Sri Lanka Online Marketplace (LKR)
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-4">
+              <button
+                type="button"
+                onClick={() => setIsCompareModalOpen(true)}
+                className="hover:text-[#F85606] hover:underline"
+              >
+                Compare Products ({compareIds.length}/{MAX_COMPARE_PRODUCTS})
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingCartProduct(null);
+                  setPendingBuyNowMode(false);
+                  setIsAuthModalOpen(true);
+                }}
+                className="hover:text-[#F85606] hover:underline"
+              >
+                {currentUser ? `Signed in as ${currentUser.email}` : 'Login / Create Account'}
+              </button>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-4">
-            <button
-              type="button"
-              onClick={() => setIsCompareModalOpen(true)}
-              className="hover:text-[#F85606] hover:underline"
-            >
-              Compare Products ({compareIds.length}/{MAX_COMPARE_PRODUCTS})
-            </button>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={() => {
-                setPendingCartProduct(null);
-                setPendingBuyNowMode(false);
-                setIsAuthModalOpen(true);
-              }}
-              className="hover:text-[#F85606] hover:underline"
-            >
-              {currentUser ? `Signed in as ${currentUser.email}` : 'Login / Create Account'}
-            </button>
-          </div>
-        </div>
-      </footer>
+        </footer>
+      )}
 
       {/* =========================================================
           FIXED 5-TAB BOTTOM NAVIGATION BAR
           (Home | Shop | Large Official BuyKit Center Logo Tab | Cart | Account)
          ========================================================= */}
+      {activeBottomTab !== 'checkout' && (
       <nav
         aria-label="Primary bottom navigation"
         className="fixed right-0 bottom-0 left-0 z-40 border-t border-slate-200 bg-white/95 px-2 py-1.5 shadow-lg backdrop-blur-md"
@@ -5764,7 +5767,7 @@ function StorefrontApp() {
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               className={`${
-                activeBottomTab === 'cart' || activeBottomTab === 'checkout'
+                activeBottomTab === 'cart'
                   ? 'mt-0 p-1'
                   : '-mt-7 p-1.5'
               } flex items-center justify-center rounded-2xl border-4 border-white bg-black shadow-lg ring-2 transition-all whitespace-nowrap shrink-0 ${
@@ -5775,7 +5778,7 @@ function StorefrontApp() {
             >
               <div
                 className={`${
-                  activeBottomTab === 'cart' || activeBottomTab === 'checkout'
+                  activeBottomTab === 'cart'
                     ? 'h-8 w-8'
                     : 'h-11 w-11'
                 } overflow-hidden rounded-xl bg-black`}
@@ -5797,7 +5800,7 @@ function StorefrontApp() {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             className={`relative flex flex-col items-center justify-center gap-0.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              activeBottomTab === 'cart' || activeBottomTab === 'checkout'
+              activeBottomTab === 'cart'
                 ? 'font-semibold text-[#F85606]'
                 : 'text-slate-500 hover:text-slate-900'
             }`}
@@ -5831,6 +5834,7 @@ function StorefrontApp() {
           </button>
         </div>
       </nav>
+      )}
 
       {/* =========================================================
           DARAZ / ALIEXPRESS FULL PRODUCT DETAILS MODAL
