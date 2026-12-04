@@ -202,10 +202,9 @@
         },
         "paymentMethod": {
           "type": "string",
-          "description": "Selected payment method.",
-          "enum": ["cod", "card_express"],
+          "description": "Selected payment method identifier (cod, card_express, lanka_qr, or Admin-configured method).",
           "minLength": 1,
-          "maxLength": 30
+          "maxLength": 40
         },
         "pickupHubName": {
           "type": "string",
@@ -896,6 +895,109 @@
         }
       },
       "required": ["notificationId", "userId", "category", "eventType", "title", "message", "actionType", "relatedId", "trackingNumber", "imageUrl", "read", "createdAt"]
+    },
+    "RegistrationPerk": {
+      "title": "RegistrationPerk",
+      "description": "Optional Admin-configured registration welcome reward, voucher, bonus coins, or shipping perk.",
+      "type": "object",
+      "properties": {
+        "perkId": {
+          "type": "string",
+          "description": "Unique registration perk identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display headline of the registration perk.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "badgeText": {
+          "type": "string",
+          "description": "Compact badge label shown in registration and account views.",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "description": "Short explanation of how the registration perk works.",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "perkType": {
+          "type": "string",
+          "description": "Reward category granted on registration.",
+          "enum": ["coupon_discount", "starter_coins", "free_shipping", "custom_gift"],
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "couponCode": {
+          "type": "string",
+          "description": "Optional promo code associated with this welcome perk.",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "discountType": {
+          "type": "string",
+          "description": "Whether discountValue is flat LKR or percentage.",
+          "enum": ["flat", "percent"],
+          "minLength": 4,
+          "maxLength": 7
+        },
+        "discountValue": {
+          "type": "number",
+          "description": "Discount value in LKR or percent."
+        },
+        "minSpend": {
+          "type": "number",
+          "description": "Minimum order spend in LKR."
+        },
+        "maxCap": {
+          "type": "number",
+          "description": "Maximum discount cap in LKR."
+        },
+        "bonusCoins": {
+          "type": "number",
+          "description": "Optional bonus BuyKit Coins awarded on registration."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this registration perk is currently active."
+        },
+        "sortOrder": {
+          "type": "number",
+          "description": "Display sort order."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when perk was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when perk was last updated."
+        }
+      },
+      "required": [
+        "perkId",
+        "title",
+        "badgeText",
+        "description",
+        "perkType",
+        "couponCode",
+        "discountType",
+        "discountValue",
+        "minSpend",
+        "maxCap",
+        "bonusCoins",
+        "enabled",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -950,6 +1052,10 @@
     "/admin_orders/{orderId}": {
       "schema": { "$ref": "#/entities/AdminOrderRecord" },
       "description": "Stores global order tracking records across all customers for Admin Dashboard fulfillment management."
+    },
+    "/registration_perks/{perkId}": {
+      "schema": { "$ref": "#/entities/RegistrationPerk" },
+      "description": "Stores optional Admin-managed registration perks, welcome vouchers, or starter coin bonuses."
     }
   }
 }

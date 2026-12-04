@@ -24,6 +24,7 @@ import {
   FriendlyAuthError,
   User,
 } from '../firebase';
+import { RegistrationPerkConfig } from '../types/storefrontConfig';
 
 export interface AuthRegistrationExtras {
   mode: 'login' | 'register';
@@ -37,6 +38,7 @@ interface AuthGateModalProps {
   onClose: () => void;
   pendingProductName?: string | null;
   logoBadge?: React.ReactNode;
+  registrationPerks?: RegistrationPerkConfig[];
   onSuccess: (user: User, extras?: AuthRegistrationExtras) => void;
 }
 
@@ -73,6 +75,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
   onClose,
   pendingProductName,
   logoBadge,
+  registrationPerks = [],
   onSuccess,
 }) => {
   const prefersReducedMotion = useReducedMotion();
@@ -86,6 +89,11 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     name: string;
     isRegister: boolean;
   } | null>(null);
+
+  const enabledPerks = registrationPerks
+    .filter((p) => p.enabled)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  const primaryPerk = enabledPerks[0] || null;
 
   useEffect(() => {
     if (isOpen) {
@@ -101,11 +109,12 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     const isRegisterMode = authMode === 'register';
     const trimmedName = registerName.trim();
     const cleanedPhone = registerPhone.trim();
+    const shouldClaimPerks = isRegisterMode && enabledPerks.length > 0;
 
     try {
       const user = await signInWithGoogleAccount({
         displayNameOverride: isRegisterMode && trimmedName ? trimmedName : undefined,
-        claimNewUserVoucher: isRegisterMode,
+        claimNewUserVoucher: shouldClaimPerks,
       });
 
       const resolvedName =
@@ -130,7 +139,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           mode: authMode,
           fullName: isRegisterMode && trimmedName ? trimmedName : undefined,
           phone: isRegisterMode ? normalizedPhone : undefined,
-          voucherClaimed: isRegisterMode,
+          voucherClaimed: shouldClaimPerks,
         });
         onClose();
       }, prefersReducedMotion ? 150 : 750);
@@ -269,13 +278,27 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
 
               {/* Daraz / AliExpress Top Perks Line */}
               <div className="relative z-10 mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-amber-100">
-                <span className="inline-flex items-center gap-1">
-                  <Ticket className="h-3.5 w-3.5 text-amber-300" />
-                  <span>Rs. 5,000 Starter Gift</span>
-                </span>
-                <span aria-hidden="true" className="opacity-50">
-                  ·
-                </span>
+                {primaryPerk ? (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <Ticket className="h-3.5 w-3.5 text-amber-300" />
+                      <span>{primaryPerk.badgeText || primaryPerk.title}</span>
+                    </span>
+                    <span aria-hidden="true" className="opacity-50">
+                      ·
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <Check className="h-3.5 w-3.5 text-amber-300" />
+                      <span>Verified Account</span>
+                    </span>
+                    <span aria-hidden="true" className="opacity-50">
+                      ·
+                    </span>
+                  </>
+                )}
                 <span className="inline-flex items-center gap-1">
                   <Truck className="h-3.5 w-3.5 text-amber-300" />
                   <span>Islandwide COD</span>
@@ -314,7 +337,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                   </h3>
                   <p className="mt-1 text-xs text-slate-600">
                     {successState.isRegister
-                      ? 'Your free account is ready & Rs. 5,000 New User Voucher is unlocked.'
+                      ? primaryPerk
+                        ? `Your account is ready & "${primaryPerk.title}" has been activated.`
+                        : 'Your free BuyKit with Pramu account is ready!'
                       : 'Syncing your cloud Cart, Wishlist & BuyKit Express orders...'}
                   </p>
                 </motion.div>
@@ -355,9 +380,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                             />
                           )}
                           <span>{tab.label}</span>
-                          {tab.id === 'register' && (
+                          {tab.id === 'register' && primaryPerk && (
                             <span className="font-mono text-[10px] font-extrabold text-emerald-700">
-                              · Rs.5k Gift
+                              · {primaryPerk.badgeText || 'Welcome Perk'}
                             </span>
                           )}
                         </button>
@@ -379,7 +404,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                       <strong className="text-slate-950">
                         "{pendingProductName}"
                       </strong>{' '}
-                      and unlock New User LKR pricing.
+                      and manage your cart &amp; orders.
                     </motion.div>
                   )}
 
@@ -476,7 +501,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                             }}
                             className="font-bold text-[#F85606] hover:underline"
                           >
-                            Register for Rs. 5,000 Gift
+                            {primaryPerk
+                              ? `Register (${primaryPerk.badgeText || primaryPerk.title})`
+                              : 'Create Free Account'}
                           </button>
                         </p>
                       </motion.div>
@@ -493,32 +520,40 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                         transition={{ duration: 0.18, ease: 'easeOut' }}
                         className="mt-4 space-y-3.5"
                       >
-                        {/* Animated Daraz / AliExpress Welcome Voucher Ticket */}
-                        <motion.div
-                          initial={
-                            prefersReducedMotion ? false : { scale: 0.96, opacity: 0 }
-                          }
-                          animate={{ scale: 1, opacity: 1 }}
-                          transition={{ type: 'spring', stiffness: 420, damping: 26 }}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-[#F85606]/70 bg-gradient-to-r from-[#FFF5EF] via-[#FFF9F5] to-amber-50/70 p-3"
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F85606] text-white shadow-2xs">
-                              <Sparkles className="h-5 w-5" />
-                            </div>
-                            <div>
-                              <p className="font-mono text-xs font-extrabold text-[#F85606] tabular-nums">
-                                Rs. 5,000 OFF · NEW USER PASS
-                              </p>
-                              <p className="text-[11px] text-slate-600">
-                                Auto-activated when you register today
-                              </p>
-                            </div>
+                        {/* Optional Admin-Configured Registration Welcome Perks (Hidden when none configured) */}
+                        {enabledPerks.length > 0 && (
+                          <div className="space-y-2">
+                            {enabledPerks.map((perk) => (
+                              <motion.div
+                                key={perk.perkId}
+                                initial={
+                                  prefersReducedMotion ? false : { scale: 0.96, opacity: 0 }
+                                }
+                                animate={{ scale: 1, opacity: 1 }}
+                                transition={{ type: 'spring', stiffness: 420, damping: 26 }}
+                                className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-[#F85606]/70 bg-gradient-to-r from-[#FFF5EF] via-[#FFF9F5] to-amber-50/70 p-3"
+                              >
+                                <div className="flex items-center gap-2.5">
+                                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F85606] text-white shadow-2xs">
+                                    <Sparkles className="h-5 w-5" />
+                                  </div>
+                                  <div>
+                                    <p className="font-mono text-xs font-extrabold text-[#F85606] tabular-nums">
+                                      {perk.badgeText ? `${perk.badgeText} · ` : ''}
+                                      {perk.title}
+                                    </p>
+                                    <p className="text-[11px] text-slate-600">
+                                      {perk.description || 'Auto-activated when you register today'}
+                                    </p>
+                                  </div>
+                                </div>
+                                <span className="shrink-0 font-mono text-[11px] font-extrabold text-emerald-700">
+                                  {perk.couponCode ? perk.couponCode : 'FREE'}
+                                </span>
+                              </motion.div>
+                            ))}
                           </div>
-                          <span className="shrink-0 font-mono text-[11px] font-extrabold text-emerald-700">
-                            FREE
-                          </span>
-                        </motion.div>
+                        )}
 
                         {/* Optional Daraz/AliExpress Quick Profile Fields */}
                         <div className="space-y-2.5">
@@ -580,7 +615,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                           <span>
                             {loading
                               ? 'Creating your account...'
-                              : 'Register with Google & Claim Rs. 5,000'}
+                              : primaryPerk
+                              ? `Register with Google & Claim ${primaryPerk.badgeText || 'Welcome Perk'}`
+                              : 'Register with Google'}
                           </span>
                         </motion.button>
 

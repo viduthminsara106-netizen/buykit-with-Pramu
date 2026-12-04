@@ -54,7 +54,7 @@ export interface TrackableOrder {
   summaryTitle: string;
   itemCount: number;
   totalAmount: number;
-  paymentMethod: 'cod' | 'card_express';
+  paymentMethod: string;
   pickupHubName: string;
   status: OrderStatusValue;
   createdAtMs?: number;

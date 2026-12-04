@@ -36,12 +36,23 @@ import {
   MapPin,
   Phone,
   Mail,
+  Bot,
+  CreditCard,
+  Coins,
+  Sliders,
+  RefreshCw,
+  Activity,
+  Wallet,
+  LayoutGrid,
+  FileText,
+  Pause,
 } from 'lucide-react';
 import {
   MarketplaceProduct,
   ProductDepartment,
   DealTier,
   ProductCouponOffer,
+  DEFAULT_PRODUCT_DEPARTMENTS,
   formatLKR,
 } from '../data/catalog';
 import {
@@ -66,10 +77,26 @@ import { CouponOption } from './DarazAliCheckoutView';
 import { WelcomePopupPosterConfig } from './WelcomePopupPosterModal';
 import {
   FirestoreProductQuestion,
+  FirestoreProductReview,
   FirestoreQuestionAnswer,
 } from './ProductReviewsAndQaSection';
 import { OrderStatusValue } from './OrderTrackingModal';
 import { resolveOrderTrackingNumber } from '../utils/trackingSystem';
+import {
+  AgentExecutionLog,
+  AutonomousAgentConfig,
+  AutonomousAgentRole,
+  DeliveryMethodConfig,
+  PaymentAdjustmentType,
+  PaymentMethodConfig,
+  PickupHubConfig,
+  RegistrationPerkConfig,
+  RegistrationPerkType,
+  StorefrontCategoryConfig,
+  StorefrontSettingsConfig,
+  UserBalanceLedger,
+} from '../types/storefrontConfig';
+import { calculateCheckoutPricing } from '../utils/pricingEngine';
 
 export interface AdminBannerItem {
   id: string;
@@ -88,6 +115,9 @@ export type AdminDashboardTabKey =
   | 'products'
   | 'sales'
   | 'promo'
+  | 'commerce'
+  | 'agents'
+  | 'site_controls'
   | 'notifications'
   | 'orders'
   | 'qa_admins';
@@ -115,6 +145,34 @@ interface AdminDashboardModalProps {
   onDeleteProduct: (productId: string) => void;
   onToggleProductStock: (productId: string) => void;
 
+  // Categories
+  categories: StorefrontCategoryConfig[];
+  onSaveCategory: (category: StorefrontCategoryConfig) => Promise<void> | void;
+  onDeleteCategory: (categoryId: string) => Promise<void> | void;
+
+  // Delivery Methods, Payment Methods, Pickup Hubs, Settings & Balances
+  deliveryMethods: DeliveryMethodConfig[];
+  onSaveDeliveryMethod: (method: DeliveryMethodConfig) => Promise<void> | void;
+  onDeleteDeliveryMethod: (methodId: string) => Promise<void> | void;
+  paymentMethods: PaymentMethodConfig[];
+  onSavePaymentMethod: (method: PaymentMethodConfig) => Promise<void> | void;
+  onDeletePaymentMethod: (methodId: string) => Promise<void> | void;
+  pickupHubs: PickupHubConfig[];
+  onSavePickupHub: (hub: PickupHubConfig) => Promise<void> | void;
+  onDeletePickupHub: (hubId: string) => Promise<void> | void;
+  storefrontSettings: StorefrontSettingsConfig;
+  onSaveStorefrontSettings: (settings: StorefrontSettingsConfig) => Promise<void> | void;
+  userBalances: UserBalanceLedger[];
+  onSaveUserBalance: (ledger: UserBalanceLedger) => Promise<void> | void;
+
+  // Always-Running Autonomous Site Agents
+  autonomousAgents: AutonomousAgentConfig[];
+  agentExecutionLogs: AgentExecutionLog[];
+  onSaveAgent: (agent: AutonomousAgentConfig) => Promise<void> | void;
+  onDeleteAgent: (agentId: string) => Promise<void> | void;
+  onRunAgentsNow: () => void;
+  onClearAgentLogs: () => void;
+
   // Sales & Countdown
   creativeSales: CreativeSaleSpotlight[];
   countdownSeconds: number;
@@ -129,10 +187,13 @@ interface AdminDashboardModalProps {
   onSetFlashCountdown: (totalSeconds: number, title?: string) => void;
   onEndFlashSaleNow: () => void;
 
-  // Promo: Coupons, Posters, Banners, Welcome Popup
+  // Promo: Coupons, Registration Perks, Posters, Banners, Welcome Popup
   storeCoupons: CouponOption[];
   onSaveCoupon: (coupon: CouponOption) => void;
   onDeleteCoupon: (couponId: string) => void;
+  registrationPerks: RegistrationPerkConfig[];
+  onSaveRegistrationPerk: (perk: RegistrationPerkConfig) => Promise<void> | void;
+  onDeleteRegistrationPerk: (perkId: string) => Promise<void> | void;
   promoPosters: PromotionalPosterCampaign[];
   adminBanners: AdminBannerItem[];
   onPublishPromoPoster: (poster: PromotionalPosterCampaign) => void;
@@ -149,11 +210,24 @@ interface AdminDashboardModalProps {
   onMarkAllNotificationsRead: () => void;
   onDeleteNotification: (notifId: string) => void;
 
-  // Orders Tracking (All users)
+  // Orders Tracking (All users + Edit / Delete)
   adminOrders: AdminOrderRecord[];
   onUpdateAdminOrderStatus: (order: AdminOrderRecord, nextStatus: OrderStatusValue) => Promise<void>;
+  onEditAdminOrder: (
+    order: AdminOrderRecord,
+    updates: {
+      summaryTitle: string;
+      totalAmount: number;
+      trackingNumber: string;
+      pickupHubName: string;
+      status: OrderStatusValue;
+    }
+  ) => Promise<void>;
+  onDeleteAdminOrder: (order: AdminOrderRecord) => Promise<void>;
 
-  // Q&A (Admin-only replies) & Admin Gmail Access Management
+  // Reviews Moderation, Q&A & Admin Gmail Access Management
+  allReviews: FirestoreProductReview[];
+  onDeleteCustomerReview: (reviewId: string) => Promise<void>;
   allQuestions: FirestoreProductQuestion[];
   allAnswers: FirestoreQuestionAnswer[];
   onAdminAnswerQuestion: (question: FirestoreProductQuestion, answerText: string) => Promise<void>;
@@ -164,16 +238,7 @@ interface AdminDashboardModalProps {
   onRemoveAdminEmail: (record: AdminEmailRecord) => Promise<void>;
 }
 
-const DEPARTMENTS: ProductDepartment[] = [
-  'Audio & Headphones',
-  'Smartwatches & Wearables',
-  'Cameras & Drones',
-  'Computer & Office',
-  'Home & Lifestyle',
-  'Mobile & Gaming Gear',
-];
-
-const DEFAULT_CATEGORY_IMAGES: Record<ProductDepartment, string> = {
+const DEFAULT_CATEGORY_IMAGES: Record<string, string> = {
   'Audio & Headphones': resolveAssetUrl(
     '/src/assets/images/product_audio_headphones_1794121197272.jpg'
   ),
@@ -267,6 +332,28 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   onUpdateProduct,
   onDeleteProduct,
   onToggleProductStock,
+  categories,
+  onSaveCategory,
+  onDeleteCategory,
+  deliveryMethods,
+  onSaveDeliveryMethod,
+  onDeleteDeliveryMethod,
+  paymentMethods,
+  onSavePaymentMethod,
+  onDeletePaymentMethod,
+  pickupHubs,
+  onSavePickupHub,
+  onDeletePickupHub,
+  storefrontSettings,
+  onSaveStorefrontSettings,
+  userBalances,
+  onSaveUserBalance,
+  autonomousAgents,
+  agentExecutionLogs,
+  onSaveAgent,
+  onDeleteAgent,
+  onRunAgentsNow,
+  onClearAgentLogs,
   creativeSales,
   countdownSeconds,
   onPublishSaleCampaign,
@@ -276,6 +363,9 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   storeCoupons,
   onSaveCoupon,
   onDeleteCoupon,
+  registrationPerks,
+  onSaveRegistrationPerk,
+  onDeleteRegistrationPerk,
   promoPosters,
   adminBanners,
   onPublishPromoPoster,
@@ -291,6 +381,10 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   onDeleteNotification,
   adminOrders,
   onUpdateAdminOrderStatus,
+  onEditAdminOrder,
+  onDeleteAdminOrder,
+  allReviews,
+  onDeleteCustomerReview,
   allQuestions,
   allAnswers,
   onAdminAnswerQuestion,
@@ -359,9 +453,9 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   // ========================
   // TAB 3: PROMO (COUPONS, POSTERS/BANNERS, WELCOME POPUP) STATE
   // ========================
-  const [promoSubTab, setPromoSubTab] = useState<'coupons' | 'posters' | 'welcome_popup'>(
-    'coupons'
-  );
+  const [promoSubTab, setPromoSubTab] = useState<
+    'coupons' | 'reg_perks' | 'posters' | 'welcome_popup'
+  >('coupons');
   // Coupons form
   const [editingCouponId, setEditingCouponId] = useState<string | null>(null);
   const [cCode, setCCode] = useState('');
@@ -371,6 +465,20 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [cValue, setCValue] = useState('2000');
   const [cMaxCap, setCMaxCap] = useState('5000');
   const [cMinSpend, setCMinSpend] = useState('5000');
+  // Registration Perks form (Add / Edit / Delete optional welcome gifts)
+  const [editingPerkId, setEditingPerkId] = useState<string | null>(null);
+  const [perkTitle, setPerkTitle] = useState('');
+  const [perkBadgeText, setPerkBadgeText] = useState('');
+  const [perkDescription, setPerkDescription] = useState('');
+  const [perkType, setPerkType] = useState<RegistrationPerkType>('coupon_discount');
+  const [perkCouponCode, setPerkCouponCode] = useState('');
+  const [perkDiscountType, setPerkDiscountType] = useState<'flat' | 'percent'>('flat');
+  const [perkDiscountValue, setPerkDiscountValue] = useState('1500');
+  const [perkMinSpend, setPerkMinSpend] = useState('5000');
+  const [perkMaxCap, setPerkMaxCap] = useState('3000');
+  const [perkBonusCoins, setPerkBonusCoins] = useState('0');
+  const [perkEnabled, setPerkEnabled] = useState(true);
+  const [perkSortOrder, setPerkSortOrder] = useState('1');
   // Posters & Banners form + Promotion Agent
   const [editingPosterId, setEditingPosterId] = useState<string | null>(null);
   const [posterProductId, setPosterProductId] = useState(catalog[0]?.id || '');
@@ -393,11 +501,17 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [notifFilter, setNotifFilter] = useState<'all' | AdminNotificationType>('all');
 
   // ========================
-  // TAB 5: ORDER TRACKING STATE
+  // TAB 5: ORDER TRACKING & EDIT STATE
   // ========================
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | OrderStatusValue>('all');
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
+  const [editOrdSummary, setEditOrdSummary] = useState('');
+  const [editOrdTotal, setEditOrdTotal] = useState('');
+  const [editOrdTracking, setEditOrdTracking] = useState('');
+  const [editOrdHub, setEditOrdHub] = useState('');
+  const [editOrdStatus, setEditOrdStatus] = useState<OrderStatusValue>('preparing');
 
   // ========================
   // TAB 6: Q&A & ADMINS STATE
@@ -409,10 +523,89 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [addingAdminEmail, setAddingAdminEmail] = useState(false);
   const [adminEmailError, setAdminEmailError] = useState('');
 
-  // Sync welcomePopupConfig into draft whenever prop updates
+  // ========================
+  // TAB 7: COMMERCE (DELIVERY, PAYMENT, HUBS, FEES & BALANCES) STATE
+  // ========================
+  const [commerceSubTab, setCommerceSubTab] = useState<
+    'delivery' | 'payment' | 'hubs' | 'pricing_balances'
+  >('delivery');
+  // Delivery method form
+  const [editingDeliveryId, setEditingDeliveryId] = useState<string | null>(null);
+  const [delName, setDelName] = useState('');
+  const [delCode, setDelCode] = useState('custom_courier');
+  const [delEta, setDelEta] = useState('1-3 days');
+  const [delDesc, setDelDesc] = useState('');
+  const [delFeeType, setDelFeeType] = useState<'flat' | 'free' | 'percent'>('flat');
+  const [delFeeValue, setDelFeeValue] = useState('350');
+  const [delFreeOver, setDelFreeOver] = useState('15000');
+  const [delRebate, setDelRebate] = useState('0');
+  const [delBadge, setDelBadge] = useState('Islandwide');
+  const [delIsHub, setDelIsHub] = useState(false);
+  const [delEnabled, setDelEnabled] = useState(true);
+  const [delSortOrder, setDelSortOrder] = useState('4');
+  // Payment method form
+  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
+  const [payName, setPayName] = useState('');
+  const [payCode, setPayCode] = useState('bank_transfer');
+  const [paySubtitle, setPaySubtitle] = useState('');
+  const [payBadge, setPayBadge] = useState('INSTANT');
+  const [payInstructions, setPayInstructions] = useState('');
+  const [payAdjType, setPayAdjType] = useState<PaymentAdjustmentType>('none');
+  const [payAdjVal, setPayAdjVal] = useState('0');
+  const [payEnabled, setPayEnabled] = useState(true);
+  const [payComingSoon, setPayComingSoon] = useState(false);
+  const [paySortOrder, setPaySortOrder] = useState('5');
+  // Pickup hub form
+  const [editingHubId, setEditingHubId] = useState<string | null>(null);
+  const [hubName, setHubName] = useState('');
+  const [hubCity, setHubCity] = useState('');
+  const [hubAddress, setHubAddress] = useState('');
+  const [hubHours, setHubHours] = useState('9:00 AM – 8:30 PM Daily');
+  const [hubRebate, setHubRebate] = useState('150');
+  const [hubEnabled, setHubEnabled] = useState(true);
+  // Global settings & fees draft
+  const [settingsDraft, setSettingsDraft] =
+    useState<StorefrontSettingsConfig>(storefrontSettings);
+  // User Balance Ledger form
+  const [balUserId, setBalUserId] = useState('');
+  const [balEmail, setBalEmail] = useState('');
+  const [balDisplayName, setBalDisplayName] = useState('');
+  const [balCoins, setBalCoins] = useState('1250');
+  const [balWalletLkr, setBalWalletLkr] = useState('0');
+
+  // ========================
+  // TAB 8: AUTONOMOUS AGENTS STATE
+  // ========================
+  const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
+  const [agName, setAgName] = useState('');
+  const [agRole, setAgRole] = useState<AutonomousAgentRole>('custom');
+  const [agDescription, setAgDescription] = useState('');
+  const [agInterval, setAgInterval] = useState('25');
+  const [agAutoApply, setAgAutoApply] = useState(true);
+  const [agEnabled, setAgEnabled] = useState(true);
+
+  // ========================
+  // TAB 9: SITE CONTROLS (CATEGORIES, SMALL DETAILS, REVIEWS) STATE
+  // ========================
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [catName, setCatName] = useState('');
+  const [catImageUrl, setCatImageUrl] = useState('');
+  const [catSortOrder, setCatSortOrder] = useState('7');
+  const [catEnabled, setCatEnabled] = useState(true);
+
+  // Sync welcomePopupConfig & storefrontSettings into drafts when props update
   useEffect(() => {
     setPopupDraft(welcomePopupConfig);
   }, [welcomePopupConfig]);
+
+  useEffect(() => {
+    setSettingsDraft(storefrontSettings);
+  }, [storefrontSettings]);
+
+  const activeCategoryNames = useMemo(() => {
+    const names = categories.map((c) => c.name).filter(Boolean);
+    return names.length > 0 ? names : DEFAULT_PRODUCT_DEPARTMENTS;
+  }, [categories]);
 
   // Populate product editor if opened with initialEditProduct
   useEffect(() => {
@@ -496,6 +689,25 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     }
     return allQuestions;
   }, [allQuestions, allAnswers, qaFilter]);
+
+  const simulatedPricingPreview = useMemo(() => {
+    const sampleDelivery = deliveryMethods.find((d) => d.enabled) || null;
+    const samplePayment = paymentMethods.find((p) => p.enabled && !p.comingSoon) || null;
+    return calculateCheckoutPricing({
+      items: [{ price: 10000, originalPrice: 12500, quantity: 1 }],
+      coupon: null,
+      deliveryMethod: sampleDelivery,
+      pickupHub: pickupHubs.find((h) => h.enabled) || null,
+      paymentMethod: samplePayment,
+      settings: settingsDraft,
+      baseCountryShippingLkr: 350,
+      freeShippingVoucherApplied: false,
+      redeemCoins: true,
+      userCoinsBalance: 1250,
+      applyWalletBalance: false,
+      userWalletBalanceLkr: 0,
+    });
+  }, [deliveryMethods, paymentMethods, pickupHubs, settingsDraft]);
 
   if (!isOpen || !isAdmin) return null;
 
@@ -636,7 +848,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     const stockRem = Math.max(0, Number(pStockRemaining) || 0);
     const totalStk = Math.max(stockRem, Number(pTotalStock) || 100);
     const maxOrd = Math.max(1, Number(pMaxOrder) || 5);
-    const finalImg = pImageUrl.trim() || DEFAULT_CATEGORY_IMAGES[pCategory];
+    const matchedCatImg = categories.find((c) => c.name === pCategory)?.imageUrl;
+    const finalImg =
+      pImageUrl.trim() ||
+      DEFAULT_CATEGORY_IMAGES[pCategory] ||
+      matchedCatImg ||
+      DEFAULT_CATEGORY_IMAGES['Audio & Headphones'];
     const specsList = pSpecsText
       .split('\n')
       .map((s) => s.trim())
@@ -891,6 +1108,79 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     setCMinSpend('5000');
   };
 
+  const resetRegPerkForm = () => {
+    setEditingPerkId(null);
+    setPerkTitle('');
+    setPerkBadgeText('');
+    setPerkDescription('');
+    setPerkType('coupon_discount');
+    setPerkCouponCode('');
+    setPerkDiscountType('flat');
+    setPerkDiscountValue('1500');
+    setPerkMinSpend('5000');
+    setPerkMaxCap('3000');
+    setPerkBonusCoins('0');
+    setPerkEnabled(true);
+    setPerkSortOrder(String(registrationPerks.length + 1));
+  };
+
+  const loadRegPerkIntoForm = (perk: RegistrationPerkConfig) => {
+    setEditingPerkId(perk.perkId);
+    setPerkTitle(perk.title);
+    setPerkBadgeText(perk.badgeText);
+    setPerkDescription(perk.description);
+    setPerkType(perk.perkType);
+    setPerkCouponCode(perk.couponCode);
+    setPerkDiscountType(perk.discountType);
+    setPerkDiscountValue(String(perk.discountValue));
+    setPerkMinSpend(String(perk.minSpend));
+    setPerkMaxCap(String(perk.maxCap));
+    setPerkBonusCoins(String(perk.bonusCoins));
+    setPerkEnabled(perk.enabled);
+    setPerkSortOrder(String(perk.sortOrder));
+  };
+
+  const handleSaveRegPerkForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = perkTitle.trim();
+    if (!cleanTitle) return;
+    const discVal = Math.max(0, Number(perkDiscountValue) || 0);
+    const coinsVal = Math.max(0, Math.round(Number(perkBonusCoins) || 0));
+    const minSp = Math.max(0, Number(perkMinSpend) || 0);
+    const capVal =
+      perkDiscountType === 'percent' ? Math.max(discVal, Number(perkMaxCap) || discVal) : discVal;
+    const cleanCode = perkCouponCode.trim().toUpperCase().replace(/[^A-Z0-9_\-]/g, '');
+    const autoBadge =
+      perkBadgeText.trim() ||
+      (perkType === 'starter_coins'
+        ? `${coinsVal.toLocaleString()} Coins`
+        : perkType === 'free_shipping'
+        ? 'FREE SHIPPING'
+        : perkType === 'coupon_discount'
+        ? perkDiscountType === 'percent'
+          ? `${discVal}% OFF`
+          : `Rs. ${discVal.toLocaleString()} OFF`
+        : 'WELCOME GIFT');
+
+    await onSaveRegistrationPerk({
+      perkId: editingPerkId || `reg_perk_${Date.now()}`,
+      title: cleanTitle,
+      badgeText: autoBadge,
+      description:
+        perkDescription.trim() || 'Granted automatically when registering a new account.',
+      perkType,
+      couponCode: perkType === 'coupon_discount' ? cleanCode || `WELCOME${Date.now().toString().slice(-4)}` : cleanCode,
+      discountType: perkDiscountType,
+      discountValue: perkType === 'coupon_discount' ? discVal : 0,
+      minSpend: perkType === 'coupon_discount' ? minSp : 0,
+      maxCap: perkType === 'coupon_discount' ? capVal : 0,
+      bonusCoins: coinsVal,
+      enabled: perkEnabled,
+      sortOrder: Math.max(0, Number(perkSortOrder) || 1),
+    });
+    resetRegPerkForm();
+  };
+
   const handleRunPromoAgent = async () => {
     const prod = catalog.find((p) => p.id === posterProductId) || catalog[0];
     if (!prod) return;
@@ -1043,6 +1333,193 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     .filter((o) => o.status !== 'cancelled')
     .reduce((sum, o) => sum + o.totalAmount, 0);
 
+  // ========================
+  // COMMERCE & SITE CONTROLS HANDLERS
+  // ========================
+  const resetDeliveryForm = () => {
+    setEditingDeliveryId(null);
+    setDelName('');
+    setDelCode('custom_courier');
+    setDelEta('1-3 days');
+    setDelDesc('');
+    setDelFeeType('flat');
+    setDelFeeValue('350');
+    setDelFreeOver('15000');
+    setDelRebate('0');
+    setDelBadge('Islandwide');
+    setDelIsHub(false);
+    setDelEnabled(true);
+    setDelSortOrder(String(deliveryMethods.length + 1));
+  };
+
+  const handleSaveDeliveryForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!delName.trim()) return;
+    const id = editingDeliveryId || `del_${Date.now()}`;
+    await onSaveDeliveryMethod({
+      methodId: id,
+      code: delCode.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_') || id,
+      name: delName.trim(),
+      etaText: delEta.trim() || '2-4 days',
+      description: delDesc.trim() || delName.trim(),
+      feeType: delFeeType,
+      feeValue: delFeeType === 'free' ? 0 : Math.max(0, Number(delFeeValue) || 0),
+      freeOverLkr: Math.max(0, Number(delFreeOver) || 0),
+      rebateLkr: Math.max(0, Number(delRebate) || 0),
+      badgeText: delBadge.trim(),
+      isPickupHub: delIsHub,
+      enabled: delEnabled,
+      sortOrder: Math.max(1, Number(delSortOrder) || 1),
+    });
+    resetDeliveryForm();
+  };
+
+  const resetPaymentForm = () => {
+    setEditingPaymentId(null);
+    setPayName('');
+    setPayCode('bank_transfer');
+    setPaySubtitle('');
+    setPayBadge('INSTANT');
+    setPayInstructions('');
+    setPayAdjType('none');
+    setPayAdjVal('0');
+    setPayEnabled(true);
+    setPayComingSoon(false);
+    setPaySortOrder(String(paymentMethods.length + 1));
+  };
+
+  const handleSavePaymentForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payName.trim()) return;
+    const id = editingPaymentId || `pay_${Date.now()}`;
+    await onSavePaymentMethod({
+      methodId: id,
+      code: payCode.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_') || id,
+      name: payName.trim(),
+      subtitle: paySubtitle.trim() || payName.trim(),
+      badgeText: payBadge.trim() || 'PAY',
+      instructions: payInstructions.trim() || `Complete payment via ${payName.trim()}.`,
+      adjustmentType: payAdjType,
+      adjustmentValue: payAdjType === 'none' ? 0 : Math.max(0, Number(payAdjVal) || 0),
+      enabled: payEnabled,
+      comingSoon: payComingSoon,
+      sortOrder: Math.max(1, Number(paySortOrder) || 1),
+    });
+    resetPaymentForm();
+  };
+
+  const resetHubForm = () => {
+    setEditingHubId(null);
+    setHubName('');
+    setHubCity('');
+    setHubAddress('');
+    setHubHours('9:00 AM – 8:30 PM Daily');
+    setHubRebate('150');
+    setHubEnabled(true);
+  };
+
+  const handleSaveHubForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hubName.trim() || !hubCity.trim()) return;
+    const id = editingHubId || `hub_${Date.now()}`;
+    await onSavePickupHub({
+      hubId: id,
+      name: hubName.trim(),
+      city: hubCity.trim(),
+      address: hubAddress.trim() || `${hubName.trim()}, ${hubCity.trim()}`,
+      hours: hubHours.trim() || '9:00 AM – 8:00 PM Daily',
+      rebateLkr: Math.max(0, Number(hubRebate) || 0),
+      enabled: hubEnabled,
+    });
+    resetHubForm();
+  };
+
+  const handleSaveBalanceForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const uid = (balUserId.trim() || currentUser?.uid || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (!uid) return;
+    await onSaveUserBalance({
+      userId: uid,
+      email: (balEmail.trim() || currentUser?.email || `${uid}@buykit.lk`).toLowerCase(),
+      displayName: balDisplayName.trim() || currentUser?.displayName || 'BuyKit Shopper',
+      coinsBalance: Math.max(0, Math.round(Number(balCoins) || 0)),
+      walletBalanceLkr: Math.max(0, Math.round(Number(balWalletLkr) || 0)),
+    });
+    setBalUserId('');
+    setBalEmail('');
+    setBalDisplayName('');
+    setBalCoins('1250');
+    setBalWalletLkr('0');
+  };
+
+  const resetAgentForm = () => {
+    setEditingAgentId(null);
+    setAgName('');
+    setAgRole('custom');
+    setAgDescription('');
+    setAgInterval('25');
+    setAgAutoApply(true);
+    setAgEnabled(true);
+  };
+
+  const handleSaveAgentForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!agName.trim()) return;
+    const existing = editingAgentId
+      ? autonomousAgents.find((a) => a.agentId === editingAgentId)
+      : undefined;
+    const id = editingAgentId || `agent_custom_${Date.now()}`;
+    await onSaveAgent({
+      agentId: id,
+      name: agName.trim(),
+      role: agRole,
+      description: agDescription.trim() || `${agName.trim()} continuous site monitor.`,
+      enabled: agEnabled,
+      autoApply: agAutoApply,
+      intervalSeconds: Math.max(5, Math.min(3600, Number(agInterval) || 25)),
+      runCount: existing?.runCount || 0,
+      lastRunAtMs: existing?.lastRunAtMs || 0,
+      lastSummary: existing?.lastSummary || 'Ready for next autonomous pass.',
+    });
+    resetAgentForm();
+  };
+
+  const resetCategoryForm = () => {
+    setEditingCatId(null);
+    setCatName('');
+    setCatImageUrl('');
+    setCatSortOrder(String(categories.length + 1));
+    setCatEnabled(true);
+  };
+
+  const handleUploadCategoryImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file);
+      setCatImageUrl(dataUrl);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleSaveCategoryForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!catName.trim()) return;
+    const id = editingCatId || `cat_${Date.now()}`;
+    await onSaveCategory({
+      categoryId: id,
+      name: catName.trim(),
+      imageUrl:
+        catImageUrl.trim() ||
+        DEFAULT_CATEGORY_IMAGES[catName.trim()] ||
+        DEFAULT_CATEGORY_IMAGES['Audio & Headphones'],
+      enabled: catEnabled,
+      sortOrder: Math.max(1, Number(catSortOrder) || 1),
+    });
+    resetCategoryForm();
+  };
+
   return (
     <div className="fixed inset-0 z-[65] flex flex-col bg-slate-950/80 backdrop-blur-xs sm:p-4">
       <div className="mx-auto flex h-full w-full max-w-[1440px] flex-col overflow-hidden bg-[#F8F9FB] shadow-2xl sm:rounded-3xl sm:border sm:border-slate-700/60">
@@ -1086,7 +1563,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
             </button>
           </div>
 
-          {/* 6 ADMIN TABS BAR */}
+          {/* 9 EXECUTIVE ADMIN TABS BAR */}
           <nav className="mt-3.5 flex gap-1.5 overflow-x-auto pb-1">
             {[
               {
@@ -1107,7 +1584,30 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 key: 'promo' as AdminDashboardTabKey,
                 label: 'Promo',
                 icon: Megaphone,
-                badge: `${storeCoupons.length}C · ${promoPosters.length}P`,
+                badge: `${storeCoupons.length}C · ${registrationPerks.length}R · ${promoPosters.length}P`,
+                badgeAlert: false,
+              },
+              {
+                key: 'commerce' as AdminDashboardTabKey,
+                label: 'Commerce & Fees',
+                icon: CreditCard,
+                badge: `${deliveryMethods.filter((d) => d.enabled).length}D · ${paymentMethods.filter((p) => p.enabled).length}P`,
+                badgeAlert: false,
+              },
+              {
+                key: 'agents' as AdminDashboardTabKey,
+                label: 'Site Agents',
+                icon: Bot,
+                badge: storefrontSettings.autoAgentEnabled
+                  ? `${autonomousAgents.filter((a) => a.enabled).length} LIVE`
+                  : 'PAUSED',
+                badgeAlert: false,
+              },
+              {
+                key: 'site_controls' as AdminDashboardTabKey,
+                label: 'Site Controls',
+                icon: Sliders,
+                badge: `${categories.filter((c) => c.enabled).length} Cats`,
                 badgeAlert: false,
               },
               {
@@ -1394,7 +1894,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                         onChange={(e) => setPCategory(e.target.value as ProductDepartment)}
                         className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
                       >
-                        {DEPARTMENTS.map((dept) => (
+                        {activeCategoryNames.map((dept) => (
                           <option key={dept} value={dept}>
                             {dept}
                           </option>
@@ -2064,6 +2564,18 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setPromoSubTab('reg_perks')}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold transition-colors ${
+                    promoSubTab === 'reg_perks'
+                      ? 'bg-[#F85606] text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-orange-50 hover:text-[#F85606]'
+                  }`}
+                >
+                  <UserPlus className="h-4 w-4" />
+                  <span>Registration Perks ({registrationPerks.length})</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setPromoSubTab('posters')}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold transition-colors ${
                     promoSubTab === 'posters'
@@ -2268,6 +2780,301 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                         )}
                       </div>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-TAB A2: REGISTRATION & WELCOME PERKS MANAGER (OPTIONAL ADD / EDIT / DELETE) */}
+              {promoSubTab === 'reg_perks' && (
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                  <form
+                    onSubmit={handleSaveRegPerkForm}
+                    className="space-y-3.5 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-5"
+                  >
+                    <div>
+                      <h3 className="font-display text-base font-extrabold text-slate-950">
+                        {editingPerkId
+                          ? 'Edit Registration Perk'
+                          : 'Add Optional Registration Perk'}
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        The default Rs. 5,000 bonus has been removed. Only perks added and enabled here will appear when users register.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Perk Type
+                        </label>
+                        <select
+                          value={perkType}
+                          onChange={(e) => setPerkType(e.target.value as RegistrationPerkType)}
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                        >
+                          <option value="coupon_discount">Welcome Discount Voucher</option>
+                          <option value="starter_coins">Bonus BuyKit Coins</option>
+                          <option value="free_shipping">Free Delivery Pass</option>
+                          <option value="custom_gift">Custom Welcome Perk</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Badge Label
+                        </label>
+                        <input
+                          type="text"
+                          value={perkBadgeText}
+                          onChange={(e) => setPerkBadgeText(e.target.value)}
+                          placeholder="e.g. Rs. 1,500 OFF"
+                          maxLength={60}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Perk Title *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={perkTitle}
+                        onChange={(e) => setPerkTitle(e.target.value)}
+                        placeholder="e.g. Welcome Member Gift Voucher"
+                        maxLength={120}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Description
+                      </label>
+                      <input
+                        type="text"
+                        value={perkDescription}
+                        onChange={(e) => setPerkDescription(e.target.value)}
+                        placeholder="Auto-activated when you register an account"
+                        maxLength={240}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+
+                    {perkType === 'coupon_discount' && (
+                      <div className="space-y-2.5 rounded-xl border border-orange-200 bg-[#FFF9F5] p-3">
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                              Promo Code
+                            </label>
+                            <input
+                              type="text"
+                              value={perkCouponCode}
+                              onChange={(e) => setPerkCouponCode(e.target.value.toUpperCase())}
+                              placeholder="WELCOME1500"
+                              maxLength={40}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                              Discount Type
+                            </label>
+                            <select
+                              value={perkDiscountType}
+                              onChange={(e) =>
+                                setPerkDiscountType(e.target.value as 'flat' | 'percent')
+                              }
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                            >
+                              <option value="flat">Flat LKR (Rs.)</option>
+                              <option value="percent">Percentage (%)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                              {perkDiscountType === 'percent' ? '% Off' : 'Rs. Value'}
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={perkDiscountValue}
+                              onChange={(e) => setPerkDiscountValue(e.target.value)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                              Max Cap (Rs.)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={perkMaxCap}
+                              onChange={(e) => setPerkMaxCap(e.target.value)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                              Min Spend
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={perkMinSpend}
+                              onChange={(e) => setPerkMinSpend(e.target.value)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Bonus BuyKit Coins (Optional)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100000}
+                          value={perkBonusCoins}
+                          onChange={(e) => setPerkBonusCoins(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Sort Order
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={perkSortOrder}
+                          onChange={(e) => setPerkSortOrder(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={perkEnabled}
+                        onChange={(e) => setPerkEnabled(e.target.checked)}
+                        className="h-4 w-4 accent-[#F85606]"
+                      />
+                      <span>Active for New Registrations</span>
+                    </label>
+
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="submit"
+                        className="flex-1 rounded-xl bg-[#F85606] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#d94800]"
+                      >
+                        {editingPerkId ? 'Save Perk Changes' : 'Add Registration Perk'}
+                      </button>
+                      {editingPerkId && (
+                        <button
+                          type="button"
+                          onClick={resetRegPerkForm}
+                          className="rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-bold text-slate-600"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </form>
+
+                  <div className="space-y-3 lg:col-span-7">
+                    {registrationPerks.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
+                        <Sparkles className="mx-auto h-7 w-7 text-slate-400" />
+                        <p className="mt-2 font-display text-sm font-bold text-slate-800">
+                          No Registration Bonus Active (Clean Registration)
+                        </p>
+                        <p className="mt-1 text-xs text-slate-500">
+                          The old Rs. 5,000 registration voucher has been removed. Users register cleanly without automatic bonus vouchers unless you add one using the form on the left.
+                        </p>
+                      </div>
+                    ) : (
+                      registrationPerks.map((perk) => (
+                        <div
+                          key={perk.perkId}
+                          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 shadow-2xs ${
+                            perk.enabled
+                              ? 'border-orange-200 bg-white'
+                              : 'border-slate-200 bg-slate-50 opacity-75'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded-md bg-[#FFF3EB] px-2.5 py-0.5 font-mono text-xs font-extrabold text-[#F85606]">
+                                {perk.badgeText || perk.perkType}
+                              </span>
+                              {perk.couponCode && (
+                                <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                                  Code: {perk.couponCode}
+                                </span>
+                              )}
+                              {perk.bonusCoins > 0 && (
+                                <span className="rounded bg-amber-100 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-800">
+                                  +{perk.bonusCoins} Coins
+                                </span>
+                              )}
+                              <span
+                                className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                                  perk.enabled
+                                    ? 'bg-emerald-100 text-emerald-700'
+                                    : 'bg-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {perk.enabled ? 'ACTIVE' : 'DISABLED'}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-sm font-bold text-slate-900">{perk.title}</p>
+                            <p className="text-xs text-slate-500">{perk.description}</p>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSaveRegistrationPerk({ ...perk, enabled: !perk.enabled })
+                              }
+                              className={`rounded-xl border px-3 py-1.5 text-xs font-bold ${
+                                perk.enabled
+                                  ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                  : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                              }`}
+                            >
+                              {perk.enabled ? 'Disable' : 'Enable'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => loadRegPerkIntoForm(perk)}
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-[#F85606] hover:text-[#F85606]"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteRegistrationPerk(perk.perkId)}
+                              className="rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-600 hover:bg-red-600 hover:text-white"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
               )}
@@ -3014,44 +3821,1915 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                           </div>
                         </div>
 
-                        {/* Admin Order Status Changer */}
+                        {/* Admin Order Status Changer + Edit & Delete */}
                         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
-                          <span className="text-xs font-bold text-slate-600">
-                            Change Order Status (Admin Only):
-                          </span>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {ORDER_STATUS_OPTIONS.map((opt) => {
-                              const active = ord.status === opt.value;
-                              return (
-                                <button
-                                  key={opt.value}
-                                  type="button"
-                                  disabled={updatingOrderId === ord.id || active}
-                                  onClick={async () => {
-                                    setUpdatingOrderId(ord.id);
-                                    try {
-                                      await onUpdateAdminOrderStatus(ord, opt.value);
-                                    } finally {
-                                      setUpdatingOrderId(null);
-                                    }
-                                  }}
-                                  className={`rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold transition-all ${
-                                    active
-                                      ? 'bg-[#F85606] text-white shadow-xs'
-                                      : 'border border-slate-200 bg-white text-slate-600 hover:border-[#F85606] hover:text-[#F85606] disabled:opacity-50'
-                                  }`}
-                                >
-                                  {opt.label}
-                                </button>
-                              );
-                            })}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-bold text-slate-600">
+                              Order Status:
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {ORDER_STATUS_OPTIONS.map((opt) => {
+                                const active = ord.status === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    disabled={updatingOrderId === ord.id || active}
+                                    onClick={async () => {
+                                      setUpdatingOrderId(ord.id);
+                                      try {
+                                        await onUpdateAdminOrderStatus(ord, opt.value);
+                                      } finally {
+                                        setUpdatingOrderId(null);
+                                      }
+                                    }}
+                                    className={`rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold transition-all ${
+                                      active
+                                        ? 'bg-[#F85606] text-white shadow-xs'
+                                        : 'border border-slate-200 bg-white text-slate-600 hover:border-[#F85606] hover:text-[#F85606] disabled:opacity-50'
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editingOrderId === ord.orderId) {
+                                  setEditingOrderId(null);
+                                } else {
+                                  setEditingOrderId(ord.orderId);
+                                  setEditOrdSummary(ord.summaryTitle);
+                                  setEditOrdTotal(String(ord.totalAmount));
+                                  setEditOrdTracking(
+                                    resolveOrderTrackingNumber({
+                                      id: ord.orderId,
+                                      orderNumber: ord.orderNumber,
+                                      trackingNumber: ord.trackingNumber,
+                                      createdAtMs: ord.createdAtMs,
+                                    })
+                                  );
+                                  setEditOrdHub(ord.pickupHubName);
+                                  setEditOrdStatus(ord.status);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:border-[#F85606] hover:text-[#F85606]"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                              <span>{editingOrderId === ord.orderId ? 'Close Edit' : 'Edit Order'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteAdminOrder(ord)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-bold text-red-600 hover:bg-red-600 hover:text-white"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete</span>
+                            </button>
                           </div>
                         </div>
+
+                        {editingOrderId === ord.orderId && (
+                          <div className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-orange-200 bg-[#FFF8F4] p-3.5 sm:grid-cols-2 lg:grid-cols-5">
+                            <div className="lg:col-span-2">
+                              <label className="mb-1 block text-[10px] font-bold text-slate-600 uppercase">
+                                Order Items Summary
+                              </label>
+                              <input
+                                type="text"
+                                value={editOrdSummary}
+                                onChange={(e) => setEditOrdSummary(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="mb-1 block text-[10px] font-bold text-slate-600 uppercase">
+                                Total (LKR)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                value={editOrdTotal}
+                                onChange={(e) => setEditOrdTotal(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="mb-1 block text-[10px] font-bold text-slate-600 uppercase">
+                                Waybill Tracking #
+                              </label>
+                              <input
+                                type="text"
+                                value={editOrdTracking}
+                                onChange={(e) => setEditOrdTracking(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="mb-1 block text-[10px] font-bold text-slate-600 uppercase">
+                                Hub / Status
+                              </label>
+                              <input
+                                type="text"
+                                value={editOrdHub}
+                                onChange={(e) => setEditOrdHub(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center justify-end gap-2 sm:col-span-2 lg:col-span-5">
+                              <select
+                                value={editOrdStatus}
+                                onChange={(e) => setEditOrdStatus(e.target.value as OrderStatusValue)}
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+                              >
+                                {ORDER_STATUS_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onEditAdminOrder(ord, {
+                                    summaryTitle: editOrdSummary.trim() || ord.summaryTitle,
+                                    totalAmount: Math.max(0, Math.round(Number(editOrdTotal) || ord.totalAmount)),
+                                    trackingNumber: editOrdTracking.trim() || ord.trackingNumber || '',
+                                    pickupHubName: editOrdHub.trim() || ord.pickupHubName,
+                                    status: editOrdStatus,
+                                  });
+                                  setEditingOrderId(null);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#F85606] px-4 py-1.5 text-xs font-extrabold text-white hover:bg-[#d94800]"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <span>Save Order Changes</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* ====================================================
+              TAB 7: COMMERCE, DELIVERY, PAYMENTS, HUBS, FEES & BALANCES
+             ==================================================== */}
+          {activeTab === 'commerce' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xs">
+                {(
+                  [
+                    {
+                      id: 'delivery',
+                      label: `Delivery Methods (${deliveryMethods.length})`,
+                      icon: Truck,
+                    },
+                    {
+                      id: 'payment',
+                      label: `Payment Methods (${paymentMethods.length})`,
+                      icon: CreditCard,
+                    },
+                    {
+                      id: 'hubs',
+                      label: `Pickup Hubs (${pickupHubs.length})`,
+                      icon: MapPin,
+                    },
+                    {
+                      id: 'pricing_balances',
+                      label: 'Fees, Tax, Coins & Balances',
+                      icon: Coins,
+                    },
+                  ] as const
+                ).map((sub) => {
+                  const Icon = sub.icon;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setCommerceSubTab(sub.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold transition-colors ${
+                        commerceSubTab === sub.id
+                          ? 'bg-[#F85606] text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-orange-50 hover:text-[#F85606]'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4" />
+                      <span>{sub.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* SUB-TAB 1: DELIVERY METHODS CRUD */}
+              {commerceSubTab === 'delivery' && (
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                  <form
+                    onSubmit={handleSaveDeliveryForm}
+                    className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-5"
+                  >
+                    <h3 className="font-display text-base font-extrabold text-slate-950">
+                      {editingDeliveryId ? 'Edit Delivery Method' : 'Add New Delivery Method'}
+                    </h3>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Method Name *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={delName}
+                          onChange={(e) => setDelName(e.target.value)}
+                          placeholder="Same-Day Colombo Drone"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Method Code
+                        </label>
+                        <input
+                          type="text"
+                          value={delCode}
+                          onChange={(e) => setDelCode(e.target.value)}
+                          placeholder="same_day"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          ETA Text
+                        </label>
+                        <input
+                          type="text"
+                          value={delEta}
+                          onChange={(e) => setDelEta(e.target.value)}
+                          placeholder="Under 6 hours"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Badge Label
+                        </label>
+                        <input
+                          type="text"
+                          value={delBadge}
+                          onChange={(e) => setDelBadge(e.target.value)}
+                          placeholder="Fastest / -Rs. 150"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Description
+                      </label>
+                      <input
+                        type="text"
+                        value={delDesc}
+                        onChange={(e) => setDelDesc(e.target.value)}
+                        placeholder="Instant courier dispatch with live GPS"
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                          Fee Type
+                        </label>
+                        <select
+                          value={delFeeType}
+                          onChange={(e) =>
+                            setDelFeeType(e.target.value as 'flat' | 'free' | 'percent')
+                          }
+                          className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                        >
+                          <option value="flat">Flat LKR</option>
+                          <option value="free">Free (Rs. 0)</option>
+                          <option value="percent">% of Subtotal</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                          {delFeeType === 'percent' ? 'Fee (%)' : 'Fee (Rs.)'}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={delFeeType === 'free'}
+                          value={delFeeValue}
+                          onChange={(e) => setDelFeeValue(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-2.5 py-2 font-mono text-xs disabled:bg-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                          Free Over (Rs.)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={delFreeOver}
+                          onChange={(e) => setDelFreeOver(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-2.5 py-2 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Instant Rebate (Rs.)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={delRebate}
+                          onChange={(e) => setDelRebate(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Display Order
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={delSortOrder}
+                          onChange={(e) => setDelSortOrder(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-700">
+                      <label className="inline-flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={delIsHub}
+                          onChange={(e) => setDelIsHub(e.target.checked)}
+                          className="h-4 w-4 accent-[#F85606]"
+                        />
+                        <span>Uses Pickup Hub Selector</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={delEnabled}
+                          onChange={(e) => setDelEnabled(e.target.checked)}
+                          className="h-4 w-4 accent-[#F85606]"
+                        />
+                        <span>Enabled at Checkout</span>
+                      </label>
+                    </div>
+
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="submit"
+                        className="flex-1 rounded-xl bg-[#F85606] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#d94800]"
+                      >
+                        {editingDeliveryId ? 'Update Delivery Method' : 'Add Delivery Method'}
+                      </button>
+                      {editingDeliveryId && (
+                        <button
+                          type="button"
+                          onClick={resetDeliveryForm}
+                          className="rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-bold text-slate-600"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </form>
+
+                  <div className="space-y-2.5 lg:col-span-7">
+                    {[...deliveryMethods]
+                      .sort((a, b) => a.sortOrder - b.sortOrder)
+                      .map((dm) => (
+                        <div
+                          key={dm.methodId}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-display text-sm font-extrabold text-slate-950">
+                                {dm.name}
+                              </span>
+                              <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-600">
+                                {dm.etaText}
+                              </span>
+                              <span
+                                className={`rounded px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                                  dm.enabled
+                                    ? 'bg-emerald-100 text-emerald-700'
+                                    : 'bg-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {dm.enabled ? 'Active' : 'Disabled'}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-600">{dm.description}</p>
+                            <p className="mt-1 font-mono text-[11px] font-bold text-[#F85606]">
+                              Fee:{' '}
+                              {dm.feeType === 'free'
+                                ? 'FREE'
+                                : dm.feeType === 'percent'
+                                ? `${dm.feeValue}%`
+                                : formatLKR(dm.feeValue)}
+                              {dm.freeOverLkr > 0 && ` · Free over ${formatLKR(dm.freeOverLkr)}`}
+                              {dm.rebateLkr > 0 && ` · Rebate -${formatLKR(dm.rebateLkr)}`}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onSaveDeliveryMethod({ ...dm, enabled: !dm.enabled })
+                              }
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-[#F85606]"
+                            >
+                              {dm.enabled ? 'Disable' : 'Enable'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDeliveryId(dm.methodId);
+                                setDelName(dm.name);
+                                setDelCode(dm.code);
+                                setDelEta(dm.etaText);
+                                setDelDesc(dm.description);
+                                setDelFeeType(dm.feeType);
+                                setDelFeeValue(String(dm.feeValue));
+                                setDelFreeOver(String(dm.freeOverLkr));
+                                setDelRebate(String(dm.rebateLkr));
+                                setDelBadge(dm.badgeText);
+                                setDelIsHub(dm.isPickupHub);
+                                setDelEnabled(dm.enabled);
+                                setDelSortOrder(String(dm.sortOrder));
+                              }}
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-[#F85606] hover:text-[#F85606]"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deliveryMethods.length <= 1}
+                              onClick={() => void onDeleteDeliveryMethod(dm.methodId)}
+                              className="rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-600 hover:bg-red-600 hover:text-white disabled:opacity-40"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-TAB 2: PAYMENT METHODS CRUD */}
+              {commerceSubTab === 'payment' && (
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                  <form
+                    onSubmit={handleSavePaymentForm}
+                    className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-5"
+                  >
+                    <h3 className="font-display text-base font-extrabold text-slate-950">
+                      {editingPaymentId ? 'Edit Payment Method' : 'Add New Payment Method'}
+                    </h3>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Method Name *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={payName}
+                          onChange={(e) => setPayName(e.target.value)}
+                          placeholder="FriMi / Direct Bank Transfer"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Code
+                        </label>
+                        <input
+                          type="text"
+                          value={payCode}
+                          onChange={(e) => setPayCode(e.target.value)}
+                          placeholder="bank_transfer"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Subtitle
+                        </label>
+                        <input
+                          type="text"
+                          value={paySubtitle}
+                          onChange={(e) => setPaySubtitle(e.target.value)}
+                          placeholder="Instant verification with 2% cashback"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Badge
+                        </label>
+                        <input
+                          type="text"
+                          value={payBadge}
+                          onChange={(e) => setPayBadge(e.target.value)}
+                          placeholder="BANK / 2% OFF"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Checkout Instructions
+                      </label>
+                      <input
+                        type="text"
+                        value={payInstructions}
+                        onChange={(e) => setPayInstructions(e.target.value)}
+                        placeholder="Transfer or scan at final step..."
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                          Price Adjustment
+                        </label>
+                        <select
+                          value={payAdjType}
+                          onChange={(e) =>
+                            setPayAdjType(e.target.value as PaymentAdjustmentType)
+                          }
+                          className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                        >
+                          <option value="none">None (Rs. 0)</option>
+                          <option value="fee_flat">Extra Fee (Rs.)</option>
+                          <option value="fee_percent">Extra Fee (%)</option>
+                          <option value="discount_flat">Discount (Rs.)</option>
+                          <option value="discount_percent">Discount (%)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                          Value
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={payAdjType === 'none'}
+                          value={payAdjVal}
+                          onChange={(e) => setPayAdjVal(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-2.5 py-2 font-mono text-xs disabled:bg-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                          Sort Order
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={paySortOrder}
+                          onChange={(e) => setPaySortOrder(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-2.5 py-2 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-700">
+                      <label className="inline-flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={payEnabled}
+                          onChange={(e) => setPayEnabled(e.target.checked)}
+                          className="h-4 w-4 accent-[#F85606]"
+                        />
+                        <span>Enabled</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={payComingSoon}
+                          onChange={(e) => setPayComingSoon(e.target.checked)}
+                          className="h-4 w-4 accent-[#F85606]"
+                        />
+                        <span>Coming Soon (Locked)</span>
+                      </label>
+                    </div>
+
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="submit"
+                        className="flex-1 rounded-xl bg-[#F85606] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#d94800]"
+                      >
+                        {editingPaymentId ? 'Update Payment Method' : 'Add Payment Method'}
+                      </button>
+                      {editingPaymentId && (
+                        <button
+                          type="button"
+                          onClick={resetPaymentForm}
+                          className="rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-bold text-slate-600"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </form>
+
+                  <div className="space-y-2.5 lg:col-span-7">
+                    {[...paymentMethods]
+                      .sort((a, b) => a.sortOrder - b.sortOrder)
+                      .map((pm) => (
+                        <div
+                          key={pm.methodId}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-display text-sm font-extrabold text-slate-950">
+                                {pm.name}
+                              </span>
+                              <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                                {pm.badgeText}
+                              </span>
+                              <span
+                                className={`rounded px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                                  !pm.enabled
+                                    ? 'bg-slate-200 text-slate-600'
+                                    : pm.comingSoon
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-emerald-100 text-emerald-700'
+                                }`}
+                              >
+                                {!pm.enabled ? 'Disabled' : pm.comingSoon ? 'Coming Soon' : 'Live'}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-600">{pm.subtitle}</p>
+                            {pm.adjustmentType !== 'none' && pm.adjustmentValue > 0 && (
+                              <p className="mt-1 font-mono text-[11px] font-bold text-[#F85606]">
+                                Adjustment: {pm.adjustmentType} ({pm.adjustmentValue})
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onSavePaymentMethod({ ...pm, enabled: !pm.enabled })
+                              }
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-[#F85606]"
+                            >
+                              {pm.enabled ? 'Disable' : 'Enable'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingPaymentId(pm.methodId);
+                                setPayName(pm.name);
+                                setPayCode(pm.code);
+                                setPaySubtitle(pm.subtitle);
+                                setPayBadge(pm.badgeText);
+                                setPayInstructions(pm.instructions);
+                                setPayAdjType(pm.adjustmentType);
+                                setPayAdjVal(String(pm.adjustmentValue));
+                                setPayEnabled(pm.enabled);
+                                setPayComingSoon(pm.comingSoon);
+                                setPaySortOrder(String(pm.sortOrder));
+                              }}
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-[#F85606] hover:text-[#F85606]"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={paymentMethods.length <= 1}
+                              onClick={() => void onDeletePaymentMethod(pm.methodId)}
+                              className="rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-600 hover:bg-red-600 hover:text-white disabled:opacity-40"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-TAB 3: PICKUP HUBS CRUD */}
+              {commerceSubTab === 'hubs' && (
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                  <form
+                    onSubmit={handleSaveHubForm}
+                    className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-5"
+                  >
+                    <h3 className="font-display text-base font-extrabold text-slate-950">
+                      {editingHubId ? 'Edit Pickup Hub' : 'Add Pickup Locker Hub'}
+                    </h3>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Hub Name *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={hubName}
+                          onChange={(e) => setHubName(e.target.value)}
+                          placeholder="Nugegoda Supermarket Locker"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          City *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={hubCity}
+                          onChange={(e) => setHubCity(e.target.value)}
+                          placeholder="Colombo"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Street Address
+                      </label>
+                      <input
+                        type="text"
+                        value={hubAddress}
+                        onChange={(e) => setHubAddress(e.target.value)}
+                        placeholder="High Level Road, Nugegoda"
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Hours
+                        </label>
+                        <input
+                          type="text"
+                          value={hubHours}
+                          onChange={(e) => setHubHours(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Pickup Rebate (Rs.)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={hubRebate}
+                          onChange={(e) => setHubRebate(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={hubEnabled}
+                        onChange={(e) => setHubEnabled(e.target.checked)}
+                        className="h-4 w-4 accent-[#F85606]"
+                      />
+                      <span>Hub Active & Selectable</span>
+                    </label>
+
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="submit"
+                        className="flex-1 rounded-xl bg-[#F85606] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#d94800]"
+                      >
+                        {editingHubId ? 'Update Hub' : 'Add Pickup Hub'}
+                      </button>
+                      {editingHubId && (
+                        <button
+                          type="button"
+                          onClick={resetHubForm}
+                          className="rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-bold text-slate-600"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </form>
+
+                  <div className="space-y-2.5 lg:col-span-7">
+                    {pickupHubs.map((hub) => (
+                      <div
+                        key={hub.hubId}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-display text-sm font-extrabold text-slate-950">
+                              {hub.name}
+                            </span>
+                            <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                              {hub.city}
+                            </span>
+                            <span className="rounded bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-700">
+                              Rebate: {formatLKR(hub.rebateLkr)}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-slate-600">
+                            {hub.address} · {hub.hours}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onSavePickupHub({ ...hub, enabled: !hub.enabled })
+                            }
+                            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-[#F85606]"
+                          >
+                            {hub.enabled ? 'Disable' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingHubId(hub.hubId);
+                              setHubName(hub.name);
+                              setHubCity(hub.city);
+                              setHubAddress(hub.address);
+                              setHubHours(hub.hours);
+                              setHubRebate(String(hub.rebateLkr));
+                              setHubEnabled(hub.enabled);
+                            }}
+                            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-[#F85606]"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pickupHubs.length <= 1}
+                            onClick={() => void onDeletePickupHub(hub.hubId)}
+                            className="rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-600 hover:bg-red-600 hover:text-white disabled:opacity-40"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-TAB 4: GLOBAL FEES, TAX, COINS & USER WALLET BALANCES */}
+              {commerceSubTab === 'pricing_balances' && (
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                  <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-6">
+                    <div className="flex items-center gap-2">
+                      <Coins className="h-5 w-5 text-[#F85606]" />
+                      <h3 className="font-display text-base font-extrabold text-slate-950">
+                        Global Pricing, Fee, Tax & Coin Rules
+                      </h3>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Platform Fee Type
+                        </label>
+                        <select
+                          value={settingsDraft.platformFeeType}
+                          onChange={(e) =>
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              platformFeeType: e.target.value as 'flat' | 'percent',
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                        >
+                          <option value="flat">Flat LKR (Rs.)</option>
+                          <option value="percent">Percentage (%)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Platform Fee Value
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={settingsDraft.platformFeeValue}
+                          onChange={(e) =>
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              platformFeeValue: Math.max(0, Number(e.target.value) || 0),
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Tax / VAT (%)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={50}
+                          step="0.5"
+                          value={settingsDraft.taxPercent}
+                          onChange={(e) =>
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              taxPercent: Math.max(0, Number(e.target.value) || 0),
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Free Shipping Over (Rs.)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={settingsDraft.freeShippingThresholdLkr}
+                          onChange={(e) =>
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              freeShippingThresholdLkr: Math.max(0, Number(e.target.value) || 0),
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          1 Coin = LKR Rate
+                        </label>
+                        <input
+                          type="number"
+                          min={0.1}
+                          step="0.1"
+                          value={settingsDraft.coinToLkrRate}
+                          onChange={(e) =>
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              coinToLkrRate: Math.max(0.1, Number(e.target.value) || 1),
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Max Coin Redeem (% of Order)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={settingsDraft.maxCoinRedeemPercent}
+                          onChange={(e) =>
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              maxCoinRedeemPercent: Math.min(
+                                100,
+                                Math.max(0, Number(e.target.value) || 0)
+                              ),
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Coin Earn Rate (%)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={50}
+                          value={settingsDraft.coinEarnRatePercent}
+                          onChange={(e) =>
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              coinEarnRatePercent: Math.max(0, Number(e.target.value) || 0),
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Minimum Order (Rs.)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={settingsDraft.minOrderAmountLkr}
+                          onChange={(e) =>
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              minOrderAmountLkr: Math.max(0, Number(e.target.value) || 0),
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Live Simulation Box */}
+                    <div className="rounded-xl border border-orange-200 bg-[#FFF8F4] p-3 font-mono text-xs">
+                      <p className="font-sans text-[11px] font-extrabold text-slate-800 uppercase">
+                        Live Calculator Preview (Rs. 10,000 Item)
+                      </p>
+                      <div className="mt-2 space-y-1 text-slate-700">
+                        <div className="flex justify-between">
+                          <span>Coins Redeemed ({simulatedPricingPreview.coinsRedeemedCount}):</span>
+                          <span className="font-bold text-emerald-700">
+                            - {formatLKR(simulatedPricingPreview.coinsDiscountAmount)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Platform Fee + Tax:</span>
+                          <span className="font-bold">
+                            {formatLKR(simulatedPricingPreview.platformFeeAmount)} +{' '}
+                            {formatLKR(simulatedPricingPreview.taxAmount)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between border-t border-orange-200 pt-1 font-extrabold text-[#F85606]">
+                          <span>Final Payable:</span>
+                          <span>{formatLKR(simulatedPricingPreview.finalPayableAmount)}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void onSaveStorefrontSettings(settingsDraft)}
+                      className="w-full rounded-xl bg-[#F85606] px-4 py-3 text-xs font-extrabold text-white hover:bg-[#d94800]"
+                    >
+                      Save Global Pricing & Coin Rules
+                    </button>
+                  </div>
+
+                  {/* User Wallet & Coin Balance Manager */}
+                  <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-6">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Wallet className="h-5 w-5 text-emerald-600" />
+                        <h3 className="font-display text-base font-extrabold text-slate-950">
+                          Customer Coins & Wallet Balances
+                        </h3>
+                      </div>
+                      {currentUser && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const existing = userBalances.find(
+                              (b) => b.userId === currentUser.uid
+                            );
+                            setBalUserId(currentUser.uid);
+                            setBalEmail(currentUser.email || '');
+                            setBalDisplayName(currentUser.displayName || 'Admin User');
+                            setBalCoins(String(existing?.coinsBalance ?? 1250));
+                            setBalWalletLkr(String(existing?.walletBalanceLkr ?? 0));
+                          }}
+                          className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-orange-50 hover:text-[#F85606]"
+                        >
+                          Fill My Account
+                        </button>
+                      )}
+                    </div>
+
+                    <form onSubmit={handleSaveBalanceForm} className="space-y-3 rounded-xl bg-slate-50 p-3.5">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                            User ID *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={balUserId}
+                            onChange={(e) => setBalUserId(e.target.value)}
+                            placeholder="guest_shopper or Firebase UID"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                            Email
+                          </label>
+                          <input
+                            type="email"
+                            value={balEmail}
+                            onChange={(e) => setBalEmail(e.target.value)}
+                            placeholder="user@gmail.com"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                            Coins Balance
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={balCoins}
+                            onChange={(e) => setBalCoins(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                            Wallet Credit (Rs.)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={balWalletLkr}
+                            onChange={(e) => setBalWalletLkr(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="submit"
+                        className="w-full rounded-xl bg-slate-950 px-4 py-2.5 text-xs font-extrabold text-amber-300 hover:bg-[#F85606] hover:text-white"
+                      >
+                        Set User Coins & Wallet Balance
+                      </button>
+                    </form>
+
+                    <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                      {userBalances.map((led) => (
+                        <div
+                          key={led.userId}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 p-3 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-slate-900">
+                              {led.displayName} ({led.email})
+                            </p>
+                            <p className="font-mono text-[11px] text-slate-500">
+                              Coins: <strong className="text-amber-700">{led.coinsBalance}</strong> ·
+                              Wallet:{' '}
+                              <strong className="text-emerald-700">
+                                {formatLKR(led.walletBalanceLkr)}
+                              </strong>
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onSaveUserBalance({
+                                  ...led,
+                                  coinsBalance: led.coinsBalance + 500,
+                                })
+                              }
+                              className="rounded-lg bg-amber-50 px-2 py-1 text-[10px] font-extrabold text-amber-800 hover:bg-amber-200"
+                            >
+                              +500 Coins
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onSaveUserBalance({
+                                  ...led,
+                                  walletBalanceLkr: led.walletBalanceLkr + 500,
+                                })
+                              }
+                              className="rounded-lg bg-emerald-50 px-2 py-1 text-[10px] font-extrabold text-emerald-700 hover:bg-emerald-200"
+                            >
+                              +Rs. 500
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBalUserId(led.userId);
+                                setBalEmail(led.email);
+                                setBalDisplayName(led.displayName);
+                                setBalCoins(String(led.coinsBalance));
+                                setBalWalletLkr(String(led.walletBalanceLkr));
+                              }}
+                              className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-700"
+                            >
+                              Edit
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ====================================================
+              TAB 8: ALWAYS-RUNNING AUTONOMOUS SITE AGENTS
+             ==================================================== */}
+          {activeTab === 'agents' && (
+            <div className="space-y-5">
+              {/* Master Agents Control Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-950 p-4 text-white shadow-md">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#F85606] text-white">
+                    <Bot className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-display text-base font-extrabold">
+                      Always-Running Site Management Agents
+                    </h3>
+                    <p className="text-xs text-slate-300">
+                      Background agents continuously audit pricing, stock, orders, coupons, and coin/wallet balances.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onSaveStorefrontSettings({
+                        ...storefrontSettings,
+                        autoAgentEnabled: !storefrontSettings.autoAgentEnabled,
+                      })
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold ${
+                      storefrontSettings.autoAgentEnabled
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {storefrontSettings.autoAgentEnabled ? (
+                      <Play className="h-3.5 w-3.5" />
+                    ) : (
+                      <Pause className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {storefrontSettings.autoAgentEnabled ? 'Auto-Loop ON' : 'Auto-Loop PAUSED'}
+                    </span>
+                  </button>
+
+                  <select
+                    value={storefrontSettings.autoAgentTickSeconds}
+                    onChange={(e) =>
+                      void onSaveStorefrontSettings({
+                        ...storefrontSettings,
+                        autoAgentTickSeconds: Number(e.target.value) || 20,
+                      })
+                    }
+                    className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                  >
+                    <option value={10}>Every 10s</option>
+                    <option value={15}>Every 15s</option>
+                    <option value={20}>Every 20s</option>
+                    <option value={30}>Every 30s</option>
+                    <option value={60}>Every 60s</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={onRunAgentsNow}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#F85606] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#d94800]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Run All Agents Now</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                {/* Left 7 Cols: Agent Cards + Add/Edit Agent Form */}
+                <div className="space-y-4 lg:col-span-7">
+                  <div className="space-y-2.5">
+                    {autonomousAgents.map((ag) => (
+                      <div
+                        key={ag.agentId}
+                        className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`h-2.5 w-2.5 rounded-full ${
+                                  ag.enabled ? 'bg-emerald-500' : 'bg-slate-300'
+                                }`}
+                              />
+                              <h4 className="font-display text-sm font-extrabold text-slate-950">
+                                {ag.name}
+                              </h4>
+                              <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-600 uppercase">
+                                {ag.role}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-600">{ag.description}</p>
+                            <p className="mt-1.5 rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-700">
+                              Runs: <strong>{ag.runCount}</strong> · Interval:{' '}
+                              <strong>{ag.intervalSeconds}s</strong> · Last:{' '}
+                              {ag.lastRunAtMs > 0 ? formatRelativeTime(ag.lastRunAtMs) : 'Waiting'} ·{' '}
+                              <span className="text-slate-900">{ag.lastSummary}</span>
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void onSaveAgent({ ...ag, enabled: !ag.enabled })}
+                              className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
+                                ag.enabled
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {ag.enabled ? 'Active' : 'Paused'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onSaveAgent({ ...ag, autoApply: !ag.autoApply })
+                              }
+                              className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
+                                ag.autoApply
+                                  ? 'bg-[#FFF3EB] text-[#F85606]'
+                                  : 'border border-slate-200 bg-white text-slate-600'
+                              }`}
+                            >
+                              {ag.autoApply ? 'Auto-Apply ON' : 'Monitor Only'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAgentId(ag.agentId);
+                                setAgName(ag.name);
+                                setAgRole(ag.role);
+                                setAgDescription(ag.description);
+                                setAgInterval(String(ag.intervalSeconds));
+                                setAgAutoApply(ag.autoApply);
+                                setAgEnabled(ag.enabled);
+                              }}
+                              className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteAgent(ag.agentId)}
+                              className="rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-bold text-red-600 hover:bg-red-600 hover:text-white"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Add / Edit Agent Form */}
+                  <form
+                    onSubmit={handleSaveAgentForm}
+                    className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs"
+                  >
+                    <h4 className="font-display text-sm font-extrabold text-slate-950">
+                      {editingAgentId ? 'Edit Site Agent' : 'Add Custom Site Agent'}
+                    </h4>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <input
+                        type="text"
+                        required
+                        value={agName}
+                        onChange={(e) => setAgName(e.target.value)}
+                        placeholder="Agent Name (e.g., Price Watcher)"
+                        className="rounded-xl border border-slate-300 px-3 py-2 text-xs sm:col-span-2"
+                      />
+                      <select
+                        value={agRole}
+                        onChange={(e) => setAgRole(e.target.value as AutonomousAgentRole)}
+                        className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                      >
+                        <option value="custom">Custom Monitor</option>
+                        <option value="pricing_guard">Pricing Guard</option>
+                        <option value="inventory_restock">Inventory Restock</option>
+                        <option value="order_fulfillment">Order Fulfillment</option>
+                        <option value="balance_reconcile">Balance Reconcile</option>
+                        <option value="promo_watcher">Promo Watcher</option>
+                      </select>
+                    </div>
+                    <input
+                      type="text"
+                      value={agDescription}
+                      onChange={(e) => setAgDescription(e.target.value)}
+                      placeholder="What does this agent manage automatically?"
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                    <div className="flex flex-wrap items-center gap-4 text-xs">
+                      <label className="inline-flex items-center gap-1.5 font-bold text-slate-700">
+                        <span>Interval (s):</span>
+                        <input
+                          type="number"
+                          min={5}
+                          value={agInterval}
+                          onChange={(e) => setAgInterval(e.target.value)}
+                          className="w-20 rounded-lg border border-slate-300 px-2 py-1 font-mono text-xs"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={agAutoApply}
+                          onChange={(e) => setAgAutoApply(e.target.checked)}
+                          className="h-4 w-4 accent-[#F85606]"
+                        />
+                        <span>Auto-Apply Changes</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={agEnabled}
+                          onChange={(e) => setAgEnabled(e.target.checked)}
+                          className="h-4 w-4 accent-[#F85606]"
+                        />
+                        <span>Enabled</span>
+                      </label>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="submit"
+                        className="rounded-xl bg-[#F85606] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#d94800]"
+                      >
+                        {editingAgentId ? 'Save Agent' : 'Add Site Agent'}
+                      </button>
+                      {editingAgentId && (
+                        <button
+                          type="button"
+                          onClick={resetAgentForm}
+                          className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-600"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                </div>
+
+                {/* Right 5 Cols: Live Execution Log Feed (Admin Only) */}
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-5">
+                  <div className="mb-3 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Activity className="h-4 w-4 text-[#F85606]" />
+                      <h4 className="font-display text-sm font-extrabold text-slate-950">
+                        Agent Activity Logs ({agentExecutionLogs.length})
+                      </h4>
+                    </div>
+                    {agentExecutionLogs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={onClearAgentLogs}
+                        className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-100"
+                      >
+                        Clear Logs
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-[540px] space-y-2 overflow-y-auto pr-1">
+                    {agentExecutionLogs.length === 0 ? (
+                      <p className="py-10 text-center text-xs text-slate-400">
+                        Agents will log each autonomous pass here automatically.
+                      </p>
+                    ) : (
+                      agentExecutionLogs.map((log) => (
+                        <div
+                          key={log.id}
+                          className={`rounded-xl border p-3 text-xs ${
+                            log.severity === 'applied'
+                              ? 'border-emerald-200 bg-emerald-50/60'
+                              : log.severity === 'warning'
+                              ? 'border-amber-200 bg-amber-50/60'
+                              : 'border-slate-200 bg-slate-50/70'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-extrabold text-slate-900">{log.agentName}</span>
+                            <span className="font-mono text-[10px] text-slate-500">
+                              {formatRelativeTime(log.timestampMs)}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-slate-700">{log.actionSummary}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ====================================================
+              TAB 9: SITE CONTROLS (CATEGORIES, SMALL DETAILS, REVIEWS)
+             ==================================================== */}
+          {activeTab === 'site_controls' && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                {/* Left 6 Cols: Dynamic Storefront Categories CRUD */}
+                <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-6">
+                  <div className="flex items-center gap-2">
+                    <LayoutGrid className="h-5 w-5 text-[#F85606]" />
+                    <h3 className="font-display text-base font-extrabold text-slate-950">
+                      Categories / Departments ({categories.length})
+                    </h3>
+                  </div>
+
+                  <form onSubmit={handleSaveCategoryForm} className="space-y-3 rounded-xl bg-slate-50 p-3.5">
+                    <div className="grid grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        required
+                        value={catName}
+                        onChange={(e) => setCatName(e.target.value)}
+                        placeholder="Category Name (e.g., Laptops & Tablets)"
+                        className="col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        value={catSortOrder}
+                        onChange={(e) => setCatSortOrder(e.target.value)}
+                        placeholder="Order"
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono text-xs"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={catImageUrl}
+                        onChange={(e) => setCatImageUrl(e.target.value)}
+                        placeholder="Category image URL or upload..."
+                        className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                      />
+                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-[#F85606]">
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>Upload</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleUploadCategoryImage}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={catEnabled}
+                          onChange={(e) => setCatEnabled(e.target.checked)}
+                          className="h-4 w-4 accent-[#F85606]"
+                        />
+                        <span>Visible in Storefront Bar</span>
+                      </label>
+                      <div className="flex gap-1.5">
+                        {editingCatId && (
+                          <button
+                            type="button"
+                            onClick={resetCategoryForm}
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-600"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                        <button
+                          type="submit"
+                          className="rounded-lg bg-[#F85606] px-4 py-1.5 text-xs font-extrabold text-white hover:bg-[#d94800]"
+                        >
+                          {editingCatId ? 'Update Category' : 'Add Category'}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+
+                  <div className="space-y-2">
+                    {[...categories]
+                      .sort((a, b) => a.sortOrder - b.sortOrder)
+                      .map((cat) => (
+                        <div
+                          key={cat.categoryId}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-2.5 text-xs"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <img
+                              src={resolveAssetUrl(cat.imageUrl)}
+                              alt={cat.name}
+                              className="h-10 w-10 shrink-0 rounded-lg border object-cover"
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate font-bold text-slate-900">{cat.name}</p>
+                              <p className="text-[10px] text-slate-500">
+                                Order #{cat.sortOrder} · {cat.enabled ? 'Visible' : 'Hidden'}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onSaveCategory({ ...cat, enabled: !cat.enabled })
+                              }
+                              className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-bold text-slate-700"
+                            >
+                              {cat.enabled ? 'Hide' : 'Show'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCatId(cat.categoryId);
+                                setCatName(cat.name);
+                                setCatImageUrl(cat.imageUrl);
+                                setCatSortOrder(String(cat.sortOrder));
+                                setCatEnabled(cat.enabled);
+                              }}
+                              className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-bold text-slate-700"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={categories.length <= 1}
+                              onClick={() => void onDeleteCategory(cat.categoryId)}
+                              className="rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-bold text-red-600 disabled:opacity-40"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+
+                {/* Right 6 Cols: Small Details & Micro-Copy Editor */}
+                <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-6">
+                  <div className="flex items-center gap-2">
+                    <FileText className="h-5 w-5 text-[#F85606]" />
+                    <h3 className="font-display text-base font-extrabold text-slate-950">
+                      Site Details, Branding & Micro-Copy
+                    </h3>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Site Brand Name
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsDraft.brandName}
+                        onChange={(e) =>
+                          setSettingsDraft((prev) => ({ ...prev, brandName: e.target.value }))
+                        }
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Brand Subtitle
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsDraft.brandSubtitle}
+                        onChange={(e) =>
+                          setSettingsDraft((prev) => ({ ...prev, brandSubtitle: e.target.value }))
+                        }
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-700">
+                        Top Announcement Strip Text
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={settingsDraft.announcementEnabled}
+                          onChange={(e) =>
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              announcementEnabled: e.target.checked,
+                            }))
+                          }
+                          className="h-3.5 w-3.5 accent-[#F85606]"
+                        />
+                        <span>Show Strip</span>
+                      </label>
+                    </div>
+                    <input
+                      type="text"
+                      value={settingsDraft.announcementText}
+                      onChange={(e) =>
+                        setSettingsDraft((prev) => ({
+                          ...prev,
+                          announcementText: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-700">
+                      Homepage Deals Section Heading
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsDraft.heroSectionTitle}
+                      onChange={(e) =>
+                        setSettingsDraft((prev) => ({ ...prev, heroSectionTitle: e.target.value }))
+                      }
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-700">
+                      Cart Protection Helper Text
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsDraft.cartHelperText}
+                      onChange={(e) =>
+                        setSettingsDraft((prev) => ({ ...prev, cartHelperText: e.target.value }))
+                      }
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-700">
+                      Checkout Protection Helper Text
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsDraft.checkoutHelperText}
+                      onChange={(e) =>
+                        setSettingsDraft((prev) => ({
+                          ...prev,
+                          checkoutHelperText: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Support Phone
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsDraft.supportPhone}
+                        onChange={(e) =>
+                          setSettingsDraft((prev) => ({ ...prev, supportPhone: e.target.value }))
+                        }
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Support Email
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsDraft.supportEmail}
+                        onChange={(e) =>
+                          setSettingsDraft((prev) => ({ ...prev, supportEmail: e.target.value }))
+                        }
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-700">
+                      Footer Copyright Text
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsDraft.footerCopyrightText}
+                      onChange={(e) =>
+                        setSettingsDraft((prev) => ({
+                          ...prev,
+                          footerCopyrightText: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void onSaveStorefrontSettings(settingsDraft)}
+                    className="w-full rounded-xl bg-[#F85606] px-4 py-3 text-xs font-extrabold text-white hover:bg-[#d94800]"
+                  >
+                    Save All Site Details & Micro-Copy
+                  </button>
+                </div>
+              </div>
+
+              {/* Customer Reviews Moderation */}
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Star className="h-5 w-5 text-amber-500" />
+                    <h3 className="font-display text-base font-extrabold text-slate-950">
+                      Customer Product Reviews Moderation ({allReviews.length})
+                    </h3>
+                  </div>
+                </div>
+                {allReviews.length === 0 ? (
+                  <p className="text-xs text-slate-500">No customer reviews submitted yet.</p>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                    {allReviews.map((rev) => {
+                      const prod = catalog.find(
+                        (p) =>
+                          p.id === rev.productId ||
+                          p.id.replace(/[^a-zA-Z0-9_-]/g, '_') === rev.productId
+                      );
+                      return (
+                        <div
+                          key={rev.id}
+                          className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 p-3 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-[#F85606]">
+                              {prod?.title || rev.productId}
+                            </p>
+                            <p className="mt-0.5 font-semibold text-slate-900">
+                              {'★'.repeat(rev.rating)} · {rev.userName}
+                            </p>
+                            <p className="mt-1 text-slate-600">{rev.comment}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteCustomerReview(rev.reviewId)}
+                            className="shrink-0 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-bold text-red-600 hover:bg-red-600 hover:text-white"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

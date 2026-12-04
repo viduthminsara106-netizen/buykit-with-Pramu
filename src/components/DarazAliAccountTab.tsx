@@ -62,6 +62,16 @@ import {
   resolveOrderTrackingNumber,
   validateTrackingNumber,
 } from '../utils/trackingSystem';
+import { PickupHubConfig } from '../types/storefrontConfig';
+import { CouponOption } from './DarazAliCheckoutView';
+import {
+  AccountSubPageView,
+  AccountSubPage,
+  isToPayOrder,
+  isPaidOrder,
+  isShippedOrder,
+} from './AccountSubPageView';
+import { RegistrationPerkConfig } from '../types/storefrontConfig';
 
 export interface AccountWishlistItem {
   id: string;
@@ -84,13 +94,29 @@ interface DarazAliAccountTabProps {
   catalog: MarketplaceProduct[];
   userReviews: FirestoreProductReview[];
   userQuestions: FirestoreProductQuestion[];
+  allAnswers?: FirestoreProductQuestion[] extends never ? never : import('./ProductReviewsAndQaSection').FirestoreQuestionAnswer[];
+  availableCoupons?: CouponOption[];
+  registrationPerks?: RegistrationPerkConfig[];
+  pickupHubs?: PickupHubConfig[];
+  comparedProducts?: MarketplaceProduct[];
+  fullName?: string;
+  userEmail?: string;
   phone: string;
+  secondaryPhone?: string;
   shippingAddress: string;
+  cityDistrict?: string;
   postalCode: string;
+  addressLabel?: 'Home' | 'Office';
   selectedHubName: string;
+  onSelectHubName?: (hubName: string) => void;
+  onUpdateFullName?: (v: string) => void;
+  onUpdateEmail?: (v: string) => void;
   onUpdatePhone: (v: string) => void;
+  onUpdateSecondaryPhone?: (v: string) => void;
   onUpdateShippingAddress: (v: string) => void;
+  onUpdateCityDistrict?: (v: string) => void;
   onUpdatePostalCode: (v: string) => void;
+  onUpdateAddressLabel?: (v: 'Home' | 'Office') => void;
   onSaveAddressToFirestore: () => Promise<void>;
   onOpenAuthModal: () => void;
   onSignOut: () => void;
@@ -111,13 +137,38 @@ interface DarazAliAccountTabProps {
   onNavigateTab: (tab: 'home' | 'shop' | 'buykit' | 'cart' | 'account') => void;
   onOpenPickupMap: () => void;
   onOpenCompareModal: () => void;
+  onAddToCompare?: (product: MarketplaceProduct) => void;
+  onRemoveFromCompare?: (productId: string) => void;
+  onClearCompare?: () => void;
   selectedCountryCode: string;
   selectedLanguageCode: string;
+  onUpdateCountryCode?: (code: string) => void;
+  onUpdateLanguageCode?: (code: string) => void;
   savedCardsCount: number;
+  savedCards?: import('./AccountSettingsModal').SavedPaymentCard[];
+  onAddCard?: (card: import('./AccountSettingsModal').SavedPaymentCard) => void;
+  onRemoveCard?: (cardId: string) => void;
+  onSetDefaultCard?: (cardId: string) => void;
   onOpenSettingsModal: (tab?: SettingsTabKey) => void;
+  onOpenNotificationCenter?: () => void;
+  onReviewSubmitted?: (info: {
+    productId: string;
+    productTitle: string;
+    rating: number;
+    comment: string;
+  }) => void;
+  onRequestOrderReturn?: (info: {
+    order: TrackableOrder;
+    reason: string;
+    notes: string;
+  }) => void;
+  onShowToast?: (msg: string) => void;
+  resetSubPageSignal?: number;
   isAdmin?: boolean;
   unreadAdminNotificationCount?: number;
   onOpenAdminStudio?: () => void;
+  userCoinsBalance?: number;
+  userWalletBalanceLkr?: number;
   logoBadge: React.ReactNode;
 }
 
@@ -141,13 +192,29 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
   catalog,
   userReviews,
   userQuestions,
+  allAnswers = [],
+  availableCoupons = [],
+  registrationPerks = [],
+  pickupHubs = [],
+  comparedProducts = [],
+  fullName = '',
+  userEmail = '',
   phone,
+  secondaryPhone = '',
   shippingAddress,
+  cityDistrict = '',
   postalCode,
+  addressLabel = 'Home',
   selectedHubName,
+  onSelectHubName,
+  onUpdateFullName,
+  onUpdateEmail,
   onUpdatePhone,
+  onUpdateSecondaryPhone,
   onUpdateShippingAddress,
+  onUpdateCityDistrict,
   onUpdatePostalCode,
+  onUpdateAddressLabel,
   onSaveAddressToFirestore,
   onOpenAuthModal,
   onSignOut,
@@ -166,15 +233,32 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
   getEffectivePrice,
   onNavigateTab,
   onOpenCompareModal,
+  onAddToCompare,
+  onRemoveFromCompare,
+  onClearCompare,
   selectedCountryCode,
   selectedLanguageCode,
+  onUpdateCountryCode,
+  onUpdateLanguageCode,
   savedCardsCount,
+  savedCards = [],
+  onAddCard,
+  onRemoveCard,
+  onSetDefaultCard,
   onOpenSettingsModal,
+  onOpenNotificationCenter,
+  onReviewSubmitted,
+  onRequestOrderReturn,
+  onShowToast,
+  resetSubPageSignal = 0,
   isAdmin = false,
   unreadAdminNotificationCount = 0,
   onOpenAdminStudio,
+  userCoinsBalance = 1250,
+  userWalletBalanceLkr = 0,
   logoBadge,
 }) => {
+  const [activeSubPage, setActiveSubPage] = useState<AccountSubPage>('overview');
   const [orderFilter, setOrderFilter] = useState<OrderFilterTab>('all');
   const [isAddressDrawerOpen, setIsAddressDrawerOpen] = useState(false);
   const [isSavingAddress, setIsSavingAddress] = useState(false);
@@ -189,6 +273,21 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
   const [copiedOrderTrackingId, setCopiedOrderTrackingId] = useState<string | null>(null);
   const [expandedOrderIds, setExpandedOrderIds] = useState<Record<string, boolean>>({});
 
+  React.useEffect(() => {
+    if (resetSubPageSignal > 0) {
+      setActiveSubPage('overview');
+    }
+  }, [resetSubPageSignal]);
+
+  const navigateToSubPage = (page: AccountSubPage) => {
+    setActiveSubPage(page);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const enabledRegistrationPerks = registrationPerks
+    .filter((p) => p.enabled)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+
   const activeCountry =
     COUNTRIES_WITH_FLAGS.find((c) => c.code === selectedCountryCode) ||
     COUNTRIES_WITH_FLAGS[0];
@@ -197,44 +296,17 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
     LANGUAGES_LIST[0];
 
   // Order status counts for Daraz / AliExpress Compact Strip
-  const toPayCount = orders.filter(
-    (o) =>
-      o.paymentMethod === 'cod' &&
-      (o.status === 'processing' || o.status === 'preparing')
-  ).length;
-  const paidCount = orders.filter(
-    (o) =>
-      o.paymentMethod === 'card_express' ||
-      o.status === 'processing' ||
-      o.status === 'preparing'
-  ).length;
-  const shippedCount = orders.filter(
-    (o) =>
-      o.status === 'dispatched' || o.status === 'in_transit' || o.status === 'shipped'
-  ).length;
+  const toPayCount = orders.filter(isToPayOrder).length;
+  const paidCount = orders.filter(isPaidOrder).length;
+  const shippedCount = orders.filter(isShippedOrder).length;
   const deliveredCount = orders.filter((o) => o.status === 'delivered').length;
   const cancelledCount = orders.filter((o) => o.status === 'cancelled').length;
 
   const filteredOrders = orders.filter((o) => {
     if (orderFilter === 'all') return true;
-    if (orderFilter === 'to_pay') {
-      return (
-        o.paymentMethod === 'cod' &&
-        (o.status === 'processing' || o.status === 'preparing')
-      );
-    }
-    if (orderFilter === 'paid') {
-      return (
-        o.paymentMethod === 'card_express' ||
-        o.status === 'processing' ||
-        o.status === 'preparing'
-      );
-    }
-    if (orderFilter === 'shipped') {
-      return (
-        o.status === 'dispatched' || o.status === 'in_transit' || o.status === 'shipped'
-      );
-    }
+    if (orderFilter === 'to_pay') return isToPayOrder(o);
+    if (orderFilter === 'paid') return isPaidOrder(o);
+    if (orderFilter === 'shipped') return isShippedOrder(o);
     if (orderFilter === 'delivered') return o.status === 'delivered';
     if (orderFilter === 'cancelled') return o.status === 'cancelled';
     return true;
@@ -438,6 +510,83 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
     }
   };
 
+  if (activeSubPage !== 'overview') {
+    return (
+      <AccountSubPageView
+        activeSubPage={activeSubPage}
+        onSelectSubPage={navigateToSubPage}
+        currentUser={currentUser}
+        newUserDealClaimed={newUserDealClaimed}
+        orders={orders}
+        wishlistItems={wishlistItems}
+        recentlyViewedProducts={recentlyViewedProducts}
+        catalog={catalog}
+        userReviews={userReviews}
+        userQuestions={userQuestions}
+        allAnswers={allAnswers}
+        availableCoupons={availableCoupons}
+        registrationPerks={enabledRegistrationPerks}
+        pickupHubs={pickupHubs}
+        selectedHubName={selectedHubName}
+        onSelectHubName={onSelectHubName || (() => {})}
+        comparedProducts={comparedProducts}
+        onAddToCompare={onAddToCompare || (() => {})}
+        onRemoveFromCompare={onRemoveFromCompare || (() => {})}
+        onClearCompare={onClearCompare || (() => {})}
+        fullName={fullName}
+        userEmail={userEmail}
+        phone={phone}
+        secondaryPhone={secondaryPhone}
+        shippingAddress={shippingAddress}
+        cityDistrict={cityDistrict}
+        postalCode={postalCode}
+        addressLabel={addressLabel}
+        onUpdateFullName={onUpdateFullName || (() => {})}
+        onUpdateEmail={onUpdateEmail || (() => {})}
+        onUpdatePhone={onUpdatePhone}
+        onUpdateSecondaryPhone={onUpdateSecondaryPhone || (() => {})}
+        onUpdateShippingAddress={onUpdateShippingAddress}
+        onUpdateCityDistrict={onUpdateCityDistrict || (() => {})}
+        onUpdatePostalCode={onUpdatePostalCode}
+        onUpdateAddressLabel={onUpdateAddressLabel || (() => {})}
+        onSaveAddressToFirestore={onSaveAddressToFirestore}
+        selectedCountryCode={selectedCountryCode}
+        selectedLanguageCode={selectedLanguageCode}
+        onUpdateCountryCode={onUpdateCountryCode || (() => {})}
+        onUpdateLanguageCode={onUpdateLanguageCode || (() => {})}
+        savedCards={savedCards}
+        onAddCard={onAddCard || (() => {})}
+        onRemoveCard={onRemoveCard || (() => {})}
+        onSetDefaultCard={onSetDefaultCard || (() => {})}
+        userCoinsBalance={userCoinsBalance}
+        userWalletBalanceLkr={userWalletBalanceLkr}
+        isAdmin={isAdmin}
+        unreadAdminNotificationCount={unreadAdminNotificationCount}
+        onOpenAdminStudio={onOpenAdminStudio}
+        onOpenAuthModal={onOpenAuthModal}
+        onSignOut={onSignOut}
+        onClaimNewUserVoucher={onClaimNewUserVoucher}
+        onOpenTrackingModal={onOpenTrackingModal}
+        onOpenDemoTrackingModal={onOpenDemoTrackingModal}
+        onCancelOrder={onCancelOrder}
+        onOpenProductDetails={onOpenProductDetails}
+        onShareProduct={onShareProduct}
+        onAddToCart={onAddToCart}
+        onBuyNow={onBuyNow}
+        onToggleWishlist={onToggleWishlist}
+        onRemoveWishlistItem={onRemoveWishlistItem}
+        onClearRecentlyViewed={onClearRecentlyViewed}
+        isProductWishlisted={isProductWishlisted}
+        getEffectivePrice={getEffectivePrice}
+        onNavigateTab={onNavigateTab}
+        onOpenNotificationCenter={onOpenNotificationCenter}
+        onReviewSubmitted={onReviewSubmitted}
+        onRequestOrderReturn={onRequestOrderReturn}
+        onShowToast={onShowToast || (() => {})}
+      />
+    );
+  }
+
   return (
     <section className="mx-auto max-w-6xl space-y-4">
       {/* =========================================================
@@ -475,11 +624,11 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
                   <span className="truncate">
                     {currentUser?.email || 'Sync orders, wishlist & LKR vouchers'}
                   </span>
-                  {newUserDealClaimed && (
+                  {newUserDealClaimed && enabledRegistrationPerks.length > 0 && (
                     <>
                       <span aria-hidden="true">·</span>
                       <span className="font-semibold text-amber-200">
-                        Starter Pass Active
+                        Welcome Perk Active
                       </span>
                     </>
                   )}
@@ -491,7 +640,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => onOpenSettingsModal('country_language')}
+                onClick={() => navigateToSubPage('country_language')}
                 title="Country & Language"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/30 bg-black/20 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-black/35 whitespace-nowrap shrink-0"
               >
@@ -510,7 +659,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
 
               <button
                 type="button"
-                onClick={() => onOpenSettingsModal('profile')}
+                onClick={() => navigateToSubPage('settings')}
                 aria-label="Account Settings"
                 className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-[#F85606] shadow-2xs transition-colors hover:bg-orange-50 whitespace-nowrap shrink-0"
               >
@@ -560,7 +709,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           <div className="mt-4 grid grid-cols-4 divide-x divide-white/15 rounded-xl bg-black/15 py-2">
             <button
               type="button"
-              onClick={() => scrollToSection('account-wishlist-section')}
+              onClick={() => navigateToSubPage('wishlist')}
               className="flex flex-col items-center justify-center px-2 py-1 transition-colors hover:bg-white/10"
             >
               <span className="font-mono text-base font-extrabold text-white tabular-nums sm:text-lg">
@@ -571,7 +720,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
 
             <button
               type="button"
-              onClick={() => scrollToSection('account-footprint-section')}
+              onClick={() => navigateToSubPage('footprints')}
               className="flex flex-col items-center justify-center px-2 py-1 transition-colors hover:bg-white/10"
             >
               <span className="font-mono text-base font-extrabold text-white tabular-nums sm:text-lg">
@@ -582,18 +731,18 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
 
             <button
               type="button"
-              onClick={() => setShowCouponsDrawer((prev) => !prev)}
+              onClick={() => navigateToSubPage('coupons')}
               className="flex flex-col items-center justify-center px-2 py-1 transition-colors hover:bg-white/10"
             >
               <span className="font-mono text-base font-extrabold text-amber-200 tabular-nums sm:text-lg">
-                {newUserDealClaimed ? 'Active' : '3'}
+                {availableCoupons.length + enabledRegistrationPerks.length}
               </span>
               <span className="text-[11px] font-medium text-orange-100">Vouchers</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setShowReviewsPanel((prev) => !prev)}
+              onClick={() => navigateToSubPage('my_reviews')}
               className="flex flex-col items-center justify-center px-2 py-1 transition-colors hover:bg-white/10"
             >
               <span className="font-mono text-base font-extrabold text-white tabular-nums sm:text-lg">
@@ -692,7 +841,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
 
           <button
             type="button"
-            onClick={() => setOrderFilter('all')}
+            onClick={() => navigateToSubPage('orders_all')}
             className="inline-flex items-center gap-0.5 text-xs font-semibold text-slate-600 transition-colors hover:text-[#F85606] whitespace-nowrap shrink-0"
           >
             <span>View All Orders ({orders.length})</span>
@@ -700,17 +849,13 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           </button>
         </div>
 
-        {/* ALL 16 ORIGINAL DARAZ / ALIEXPRESS MY ORDERS & TOOLS OPTIONS PRESERVED */}
+        {/* ALL 16 DARAZ / ALIEXPRESS MY ORDERS & TOOLS OPTIONS (EACH LOADS INTO A DEDICATED NEW PAGE) */}
         <div className="mt-3.5 grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
           {/* 1. To Pay */}
           <button
             type="button"
-            onClick={() => setOrderFilter(orderFilter === 'to_pay' ? 'all' : 'to_pay')}
-            className={`group flex flex-col items-center justify-center rounded-xl border p-2 text-center transition-all ${
-              orderFilter === 'to_pay'
-                ? 'border-[#F85606] bg-[#FFF5F0] text-[#F85606]'
-                : 'border-slate-100 bg-slate-50/70 text-slate-700 hover:border-orange-200 hover:bg-white'
-            }`}
+            onClick={() => navigateToSubPage('orders_to_pay')}
+            className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
               <Wallet className="h-4 w-4 text-[#F85606]" />
@@ -726,12 +871,8 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 2. Paid */}
           <button
             type="button"
-            onClick={() => setOrderFilter(orderFilter === 'paid' ? 'all' : 'paid')}
-            className={`group flex flex-col items-center justify-center rounded-xl border p-2 text-center transition-all ${
-              orderFilter === 'paid'
-                ? 'border-[#F85606] bg-[#FFF5F0] text-[#F85606]'
-                : 'border-slate-100 bg-slate-50/70 text-slate-700 hover:border-orange-200 hover:bg-white'
-            }`}
+            onClick={() => navigateToSubPage('orders_paid')}
+            className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
               <CreditCard className="h-4 w-4 text-emerald-600" />
@@ -747,13 +888,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 3. Track Order */}
           <button
             type="button"
-            onClick={() => {
-              if (orders.length > 0) {
-                onOpenTrackingModal(orders[0]);
-              } else {
-                onOpenDemoTrackingModal();
-              }
-            }}
+            onClick={() => navigateToSubPage('track_order')}
             className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-[#FFF3EB] shadow-2xs">
@@ -767,12 +902,8 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 4. Shipped */}
           <button
             type="button"
-            onClick={() => setOrderFilter(orderFilter === 'shipped' ? 'all' : 'shipped')}
-            className={`group flex flex-col items-center justify-center rounded-xl border p-2 text-center transition-all ${
-              orderFilter === 'shipped'
-                ? 'border-[#F85606] bg-[#FFF5F0] text-[#F85606]'
-                : 'border-slate-100 bg-slate-50/70 text-slate-700 hover:border-orange-200 hover:bg-white'
-            }`}
+            onClick={() => navigateToSubPage('orders_shipped')}
+            className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
               <Truck className="h-4 w-4 text-blue-600" />
@@ -788,17 +919,13 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 5. Coupons */}
           <button
             type="button"
-            onClick={() => setShowCouponsDrawer((prev) => !prev)}
-            className={`group flex flex-col items-center justify-center rounded-xl border p-2 text-center transition-all ${
-              showCouponsDrawer
-                ? 'border-[#F85606] bg-[#FFF5F0] text-[#F85606]'
-                : 'border-slate-100 bg-slate-50/70 text-slate-700 hover:border-orange-200 hover:bg-white'
-            }`}
+            onClick={() => navigateToSubPage('coupons')}
+            className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
               <Ticket className="h-4 w-4 text-amber-500" />
               <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[9px] font-bold text-white">
-                3
+                {availableCoupons.length || 3}
               </span>
             </div>
             <span className="truncate text-[11px] font-bold">Coupons</span>
@@ -807,7 +934,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 6. New Deals */}
           <button
             type="button"
-            onClick={() => onNavigateTab('buykit')}
+            onClick={() => navigateToSubPage('new_deals')}
             className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
@@ -819,12 +946,8 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 7. To Review (Delivered) */}
           <button
             type="button"
-            onClick={() => setOrderFilter(orderFilter === 'delivered' ? 'all' : 'delivered')}
-            className={`group flex flex-col items-center justify-center rounded-xl border p-2 text-center transition-all ${
-              orderFilter === 'delivered'
-                ? 'border-[#F85606] bg-[#FFF5F0] text-[#F85606]'
-                : 'border-slate-100 bg-slate-50/70 text-slate-700 hover:border-orange-200 hover:bg-white'
-            }`}
+            onClick={() => navigateToSubPage('to_review')}
+            className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
               <Star className="h-4 w-4 text-emerald-600" />
@@ -840,12 +963,8 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 8. Returns & Cancel */}
           <button
             type="button"
-            onClick={() => setOrderFilter(orderFilter === 'cancelled' ? 'all' : 'cancelled')}
-            className={`group flex flex-col items-center justify-center rounded-xl border p-2 text-center transition-all ${
-              orderFilter === 'cancelled'
-                ? 'border-[#F85606] bg-[#FFF5F0] text-[#F85606]'
-                : 'border-slate-100 bg-slate-50/70 text-slate-700 hover:border-orange-200 hover:bg-white'
-            }`}
+            onClick={() => navigateToSubPage('returns')}
+            className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
               <RotateCcw className="h-4 w-4 text-rose-600" />
@@ -861,7 +980,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 9. Wishlist */}
           <button
             type="button"
-            onClick={() => scrollToSection('account-wishlist-section')}
+            onClick={() => navigateToSubPage('wishlist')}
             className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
@@ -878,7 +997,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 10. Footprints */}
           <button
             type="button"
-            onClick={() => scrollToSection('account-footprint-section')}
+            onClick={() => navigateToSubPage('footprints')}
             className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
@@ -895,11 +1014,16 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 11. My Reviews */}
           <button
             type="button"
-            onClick={() => setShowReviewsPanel((prev) => !prev)}
+            onClick={() => navigateToSubPage('my_reviews')}
             className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
               <MessageSquare className="h-4 w-4 text-blue-600" />
+              {userReviews.length + userQuestions.length > 0 && (
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-blue-600 px-1 font-mono text-[9px] font-bold text-white tabular-nums">
+                  {userReviews.length + userQuestions.length}
+                </span>
+              )}
             </div>
             <span className="truncate text-[11px] font-bold">My Reviews</span>
           </button>
@@ -907,7 +1031,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 12. Addresses */}
           <button
             type="button"
-            onClick={() => onOpenSettingsModal('address')}
+            onClick={() => navigateToSubPage('addresses')}
             className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
@@ -919,7 +1043,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 13. Country & Language */}
           <button
             type="button"
-            onClick={() => onOpenSettingsModal('country_language')}
+            onClick={() => navigateToSubPage('country_language')}
             className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
@@ -938,7 +1062,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 14. Add Card */}
           <button
             type="button"
-            onClick={() => onOpenSettingsModal('cards')}
+            onClick={() => navigateToSubPage('cards')}
             className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
@@ -953,11 +1077,16 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 15. Compare */}
           <button
             type="button"
-            onClick={onOpenCompareModal}
+            onClick={() => navigateToSubPage('compare')}
             className="group flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-center text-slate-700 transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
               <Scale className="h-4 w-4 text-[#F85606]" />
+              {comparedProducts.length > 0 && (
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#F85606] px-1 font-mono text-[9px] font-bold text-white">
+                  {comparedProducts.length}
+                </span>
+              )}
             </div>
             <span className="truncate text-[11px] font-bold">Compare</span>
           </button>
@@ -965,7 +1094,7 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
           {/* 16. Settings */}
           <button
             type="button"
-            onClick={() => onOpenSettingsModal('profile')}
+            onClick={() => navigateToSubPage('settings')}
             className="group flex flex-col items-center justify-center rounded-xl border border-orange-200 bg-[#FFF5F0] p-2 text-center text-[#F85606] transition-all hover:border-[#F85606] hover:bg-white"
           >
             <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-lg bg-white shadow-2xs">
@@ -991,38 +1120,53 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
               </button>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-              <div className="flex items-center justify-between rounded-xl border border-orange-200 bg-white p-3">
+              {enabledRegistrationPerks.map((perk) => (
+                <div
+                  key={perk.perkId}
+                  className="flex items-center justify-between rounded-xl border border-orange-200 bg-white p-3"
+                >
+                  <div className="min-w-0 pr-2">
+                    <p className="truncate font-mono text-xs font-extrabold text-[#F85606]">
+                      {perk.badgeText || perk.title}
+                    </p>
+                    <p className="truncate text-[11px] text-slate-600">{perk.title}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onClaimNewUserVoucher}
+                    className="shrink-0 rounded-lg bg-[#F85606] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#d94800]"
+                  >
+                    {newUserDealClaimed ? 'Claimed' : 'Claim'}
+                  </button>
+                </div>
+              ))}
+
+              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-3">
                 <div>
-                  <p className="font-mono text-xs font-extrabold text-[#F85606]">
-                    Rs. 5,000 OFF
+                  <p className="font-mono text-xs font-extrabold text-emerald-700">
+                    {availableCoupons.length} Store Coupons
                   </p>
-                  <p className="text-[11px] text-slate-600">New User Starter Pass</p>
+                  <p className="text-[11px] text-slate-600">Applicable at Checkout</p>
                 </div>
                 <button
                   type="button"
-                  onClick={onClaimNewUserVoucher}
-                  className="rounded-lg bg-[#F85606] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#d94800]"
+                  onClick={() => navigateToSubPage('coupons')}
+                  className="text-[11px] font-bold text-[#F85606] hover:underline"
                 >
-                  {newUserDealClaimed ? 'Claimed' : 'Claim'}
+                  View
                 </button>
               </div>
 
               <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-3">
                 <div>
-                  <p className="font-mono text-xs font-extrabold text-emerald-700">
-                    Free Shipping
-                  </p>
-                  <p className="text-[11px] text-slate-600">3x Islandwide Hub Coupons</p>
-                </div>
-                <span className="text-[11px] font-bold text-emerald-700">Active</span>
-              </div>
-
-              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-3">
-                <div>
                   <p className="font-mono text-xs font-extrabold text-amber-600">
-                    1,250 Coins
+                    {userCoinsBalance.toLocaleString('en-LK')} Coins
                   </p>
-                  <p className="text-[11px] text-slate-600">Worth Rs. 1,250 Cashback</p>
+                  <p className="text-[11px] text-slate-600">
+                    {userWalletBalanceLkr > 0
+                      ? `Wallet Credit: ${formatLKR(userWalletBalanceLkr)}`
+                      : `Worth ${formatLKR(userCoinsBalance)} Cashback`}
+                  </p>
                 </div>
                 <span className="text-[11px] font-bold text-amber-700">Ready</span>
               </div>
@@ -1495,10 +1639,10 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
 
           <button
             type="button"
-            onClick={() => onNavigateTab('shop')}
+            onClick={() => navigateToSubPage('wishlist')}
             className="inline-flex items-center gap-0.5 text-xs font-semibold text-[#F85606] hover:underline whitespace-nowrap shrink-0"
           >
-            <span>Explore More</span>
+            <span>Open Wishlist Page</span>
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -1676,16 +1820,26 @@ export const DarazAliAccountTab: React.FC<DarazAliAccountTabProps> = ({
             </span>
           </div>
 
-          {recentlyViewedProducts.length > 0 && (
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={onClearRecentlyViewed}
-              className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 transition-colors hover:text-red-600 whitespace-nowrap shrink-0"
+              onClick={() => navigateToSubPage('footprints')}
+              className="inline-flex items-center gap-0.5 text-xs font-semibold text-[#F85606] hover:underline whitespace-nowrap shrink-0"
             >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Clear History</span>
+              <span>View All</span>
+              <ChevronRight className="h-3.5 w-3.5" />
             </button>
-          )}
+            {recentlyViewedProducts.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearRecentlyViewed}
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 transition-colors hover:text-red-600 whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Clear History</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {recentlyViewedProducts.length === 0 ? (

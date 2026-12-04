@@ -9,7 +9,7 @@ export interface RealTrackingRecord {
   summaryTitle: string;
   itemCount: number;
   totalAmount: number;
-  paymentMethod: 'cod' | 'card_express';
+  paymentMethod: string;
   status:
     | 'processing'
     | 'preparing'

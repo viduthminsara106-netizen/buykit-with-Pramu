@@ -2,13 +2,16 @@ import { resolveAssetUrl } from '../utils/assetResolver';
 
 export type DealTier = 'new_user' | 'flash_sale' | 'choice_bundle' | 'standard';
 
-export type ProductDepartment =
-  | 'Audio & Headphones'
-  | 'Smartwatches & Wearables'
-  | 'Cameras & Drones'
-  | 'Computer & Office'
-  | 'Home & Lifestyle'
-  | 'Mobile & Gaming Gear';
+export type ProductDepartment = string;
+
+export const DEFAULT_PRODUCT_DEPARTMENTS: ProductDepartment[] = [
+  'Audio & Headphones',
+  'Smartwatches & Wearables',
+  'Cameras & Drones',
+  'Computer & Office',
+  'Home & Lifestyle',
+  'Mobile & Gaming Gear',
+];
 
 export interface ProductCouponOffer {
   id: string;

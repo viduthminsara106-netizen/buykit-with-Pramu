@@ -187,7 +187,7 @@ export interface AdminOrderRecord {
   summaryTitle: string;
   itemCount: number;
   totalAmount: number;
-  paymentMethod: 'cod' | 'card_express';
+  paymentMethod: string;
   paymentLabel: string;
   pickupHubName: string;
   status:

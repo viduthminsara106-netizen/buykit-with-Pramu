@@ -25,6 +25,8 @@ interface DarazAliCartViewProps {
   onOpenProductById?: (productId: string) => void;
   onContinueShopping: () => void;
   onProceedToCheckout: () => void;
+  cartHelperText?: string;
+  freeShippingThresholdLkr?: number;
 }
 
 export const DarazAliCartView: React.FC<DarazAliCartViewProps> = ({
@@ -38,6 +40,8 @@ export const DarazAliCartView: React.FC<DarazAliCartViewProps> = ({
   onOpenProductById,
   onContinueShopping,
   onProceedToCheckout,
+  cartHelperText,
+  freeShippingThresholdLkr,
 }) => {
   const selectedIdSet = useMemo(() => new Set(selectedItemIds), [selectedItemIds]);
 
@@ -319,7 +323,13 @@ export const DarazAliCartView: React.FC<DarazAliCartViewProps> = ({
             <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/50 px-4 py-2.5 text-[11px] text-slate-500">
               <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                <span>BuyKit Buyer Protection · Coupons, Address & Payment Options on next step</span>
+                <span>
+                  {cartHelperText ||
+                    'BuyKit Buyer Protection · Coupons, Address & Payment Options on next step'}
+                  {freeShippingThresholdLkr && freeShippingThresholdLkr > 0
+                    ? ` · Free Delivery over ${formatLKR(freeShippingThresholdLkr)}`
+                    : ''}
+                </span>
               </span>
             </div>
           </div>

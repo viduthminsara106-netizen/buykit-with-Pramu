@@ -20,8 +20,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'BuyKit with Pramu — Online Marketplace',
-          short_name: 'BuyKit',
+          name: 'buykit with pramu — Online Marketplace',
+          short_name: 'buykit with pramu',
           description:
             'Global online marketplace and business store featuring new user deals, flash sales, verified merchant hubs, and LKR checkout.',
           theme_color: '#F85606',

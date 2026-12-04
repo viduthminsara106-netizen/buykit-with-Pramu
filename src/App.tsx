@@ -175,6 +175,26 @@ import {
   saveRealTrackingRecord,
   updateRealTrackingStatus,
 } from './utils/trackingSystem';
+import {
+  AgentExecutionLog,
+  AutonomousAgentConfig,
+  DEFAULT_AUTONOMOUS_AGENTS,
+  DEFAULT_DELIVERY_METHODS,
+  DEFAULT_PAYMENT_METHODS,
+  DEFAULT_PICKUP_HUBS,
+  DEFAULT_REGISTRATION_PERKS,
+  DEFAULT_STARTER_COINS,
+  DEFAULT_STOREFRONT_CATEGORIES,
+  DEFAULT_STOREFRONT_SETTINGS,
+  DeliveryMethodConfig,
+  PaymentMethodConfig,
+  PickupHubConfig,
+  RegistrationPerkConfig,
+  StorefrontCategoryConfig,
+  StorefrontSettingsConfig,
+  UserBalanceLedger,
+} from './types/storefrontConfig';
+import { runAutonomousAgentPass } from './utils/autonomousSiteAgents';
 
 export const BUYKIT_LOGO_ASSET = resolveAssetUrl(
   '/assets/aistudio/Screenshot_20261107_191852_81defece.jpg'
@@ -355,6 +375,22 @@ const DEPARTMENT_META: Record<
     icon: Gamepad2,
   },
 };
+
+function getDepartmentMeta(name: string, customImageUrl?: string) {
+  const known = DEPARTMENT_META[name];
+  if (known) {
+    return customImageUrl ? { ...known, thumbnailUrl: resolveAssetUrl(customImageUrl) } : known;
+  }
+  return {
+    shortLabel: name,
+    subtitle: 'BuyKit Collection',
+    thumbnailUrl: resolveAssetUrl(
+      customImageUrl || '/src/assets/images/product_audio_headphones_1794121197272.jpg'
+    ),
+    accentColor: 'from-[#F85606] to-amber-500',
+    icon: LayoutGrid,
+  };
+}
 
 export interface AdminPromoBanner {
   id: string;
@@ -680,13 +716,72 @@ function StorefrontApp() {
       const saved = window.localStorage.getItem('buykit_store_coupons_v1');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) {
+          const cleaned = parsed.filter(
+            (c: CouponOption) =>
+              c &&
+              c.id !== 'coupon_buykit5000' &&
+              String(c.code || '').toUpperCase() !== 'BUYKIT5000'
+          );
+          if (cleaned.length > 0) return cleaned;
+        }
       }
     } catch {
       // ignore storage errors
     }
     return AVAILABLE_CHECKOUT_COUPONS;
   });
+
+  // Optional Registration Rewards / Perks (Empty by default; Admin can add, edit, enable/disable, or delete anytime)
+  const [registrationPerks, setRegistrationPerks] = useState<RegistrationPerkConfig[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('buykit_registration_perks_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_REGISTRATION_PERKS;
+  });
+
+  const enabledRegistrationPerks = useMemo(
+    () =>
+      registrationPerks
+        .filter((p) => p.enabled)
+        .sort((a, b) => (a.sortOrder ?? 10) - (b.sortOrder ?? 10)),
+    [registrationPerks]
+  );
+
+  const effectiveCheckoutCoupons = useMemo<CouponOption[]>(() => {
+    const existingCodes = new Set(
+      storeCoupons.map((c) => String(c.code || '').trim().toUpperCase()).filter(Boolean)
+    );
+    const perkCoupons: CouponOption[] = enabledRegistrationPerks
+      .filter(
+        (p) =>
+          p.perkType === 'coupon_discount' &&
+          p.couponCode.trim().length > 0 &&
+          p.discountValue > 0 &&
+          !existingCodes.has(p.couponCode.trim().toUpperCase())
+      )
+      .map((p) => ({
+        id: `reg_perk_${p.perkId}`,
+        code: p.couponCode.trim().toUpperCase(),
+        title: p.title,
+        subtitle: p.description || 'Admin Welcome Registration Offer',
+        type: p.discountType === 'percent' ? 'percent' : 'flat',
+        value: Math.max(0, Number(p.discountValue || 0)),
+        maxCap:
+          p.discountType === 'percent'
+            ? Math.max(0, Number(p.maxCap || 25000))
+            : Math.max(0, Number(p.discountValue || 0)),
+        minSpend: Math.max(0, Number(p.minSpend || 0)),
+        badgeText: p.badgeText || 'Welcome Perk',
+      }));
+    return [...perkCoupons, ...storeCoupons];
+  }, [storeCoupons, enabledRegistrationPerks]);
 
   // Startup Welcome Popup Poster Config (Managed by Admin in Promo Tab)
   const [welcomePopupConfig, setWelcomePopupConfig] =
@@ -696,7 +791,14 @@ function StorefrontApp() {
         if (saved) {
           const parsed = JSON.parse(saved);
           if (parsed && typeof parsed === 'object') {
-            return { ...DEFAULT_WELCOME_POPUP_CONFIG, ...parsed };
+            const merged = { ...DEFAULT_WELCOME_POPUP_CONFIG, ...parsed };
+            if (String(merged.headline || '').includes('5,000')) {
+              merged.headline = DEFAULT_WELCOME_POPUP_CONFIG.headline;
+            }
+            if (String(merged.couponCode || '').toUpperCase() === 'BUYKIT5000') {
+              merged.couponCode = DEFAULT_WELCOME_POPUP_CONFIG.couponCode;
+            }
+            return merged;
           }
         }
       } catch {
@@ -705,6 +807,132 @@ function StorefrontApp() {
       return DEFAULT_WELCOME_POPUP_CONFIG;
     });
   const [isWelcomePopupOpen, setIsWelcomePopupOpen] = useState<boolean>(false);
+
+  // Full-Site Admin Controls: Global Settings, Delivery/Payment Methods, Categories, Pickup Hubs, User Balances & Autonomous Site Agents
+  const [storefrontSettings, setStorefrontSettings] = useState<StorefrontSettingsConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem('buykit_settings_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          const merged = { ...DEFAULT_STOREFRONT_SETTINGS, ...parsed };
+          if (String(merged.announcementText || '').includes('Rs. 5,000 New User Welcome Pass')) {
+            merged.announcementText = DEFAULT_STOREFRONT_SETTINGS.announcementText;
+          }
+          return merged;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_STOREFRONT_SETTINGS;
+  });
+
+  const [deliveryMethods, setDeliveryMethods] = useState<DeliveryMethodConfig[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('buykit_delivery_methods_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_DELIVERY_METHODS;
+  });
+
+  const [paymentMethods, setPaymentMethods] = useState<PaymentMethodConfig[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('buykit_payment_methods_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_PAYMENT_METHODS;
+  });
+
+  const [pickupHubs, setPickupHubs] = useState<PickupHubConfig[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('buykit_pickup_hubs_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_PICKUP_HUBS;
+  });
+
+  const [storefrontCategories, setStorefrontCategories] = useState<StorefrontCategoryConfig[]>(
+    () => {
+      try {
+        const saved = window.localStorage.getItem('buykit_categories_v1');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed.map((c: StorefrontCategoryConfig) => ({
+              ...c,
+              imageUrl: resolveAssetUrl(c.imageUrl),
+            }));
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return DEFAULT_STOREFRONT_CATEGORIES;
+    }
+  );
+
+  const [autonomousAgents, setAutonomousAgents] = useState<AutonomousAgentConfig[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('buykit_agents_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_AUTONOMOUS_AGENTS;
+  });
+
+  const [agentExecutionLogs, setAgentExecutionLogs] = useState<AgentExecutionLog[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('buykit_agent_logs_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed.slice(0, 80);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
+
+  const [userBalanceLedgers, setUserBalanceLedgers] = useState<UserBalanceLedger[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('buykit_user_balances_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [
+      {
+        userId: 'guest_shopper',
+        email: 'shopper@buykit.lk',
+        displayName: 'Guest Shopper',
+        coinsBalance: DEFAULT_STARTER_COINS,
+        walletBalanceLkr: 0,
+      },
+    ];
+  });
 
   const [loadingExtendedDetailsId, setLoadingExtendedDetailsId] = useState<string | null>(
     null
@@ -764,14 +992,34 @@ function StorefrontApp() {
   const [isCompareModalOpen, setIsCompareModalOpen] = useState(false);
 
   // Checkout & Account Settings State (Profile, Address, Contact Numbers, Country with Flag, Language, Saved Credit/Debit Cards)
-  const [fullName, setFullName] = useState('Pramu BuyKit Member');
-  const [userEmail, setUserEmail] = useState('shopper@buykit.lk');
-  const [phone, setPhone] = useState('+94 77 123 4567');
-  const [secondaryPhone, setSecondaryPhone] = useState('+94 71 987 6543');
-  const [shippingAddress, setShippingAddress] = useState('No. 42, Galle Road, Colombo 03');
-  const [cityDistrict, setCityDistrict] = useState('Colombo 03 · Western Province');
-  const [postalCode, setPostalCode] = useState('00300');
-  const [addressLabel, setAddressLabel] = useState<'Home' | 'Office'>('Home');
+  const [savedProfileInit] = useState<Record<string, string>>(() => {
+    try {
+      const raw = window.localStorage.getItem('buykit_profile_contact_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
+  const [fullName, setFullName] = useState(() => savedProfileInit.fullName || 'Pramu BuyKit Member');
+  const [userEmail, setUserEmail] = useState(() => savedProfileInit.userEmail || 'shopper@buykit.lk');
+  const [phone, setPhone] = useState(() => savedProfileInit.phone || '+94 77 123 4567');
+  const [secondaryPhone, setSecondaryPhone] = useState(
+    () => savedProfileInit.secondaryPhone || '+94 71 987 6543'
+  );
+  const [shippingAddress, setShippingAddress] = useState(
+    () => savedProfileInit.shippingAddress || 'No. 42, Galle Road, Colombo 03'
+  );
+  const [cityDistrict, setCityDistrict] = useState(
+    () => savedProfileInit.cityDistrict || 'Colombo 03 · Western Province'
+  );
+  const [postalCode, setPostalCode] = useState(() => savedProfileInit.postalCode || '00300');
+  const [addressLabel, setAddressLabel] = useState<'Home' | 'Office'>(
+    savedProfileInit.addressLabel === 'Office' ? 'Office' : 'Home'
+  );
   const [selectedCountryCode, setSelectedCountryCode] = useState<string>(() => {
     try {
       return localStorage.getItem('buykit_country_code') || 'LK';
@@ -786,11 +1034,23 @@ function StorefrontApp() {
       return 'en';
     }
   });
-  const [savedCards, setSavedCards] = useState<SavedPaymentCard[]>(INITIAL_SAVED_CARDS);
+  const [savedCards, setSavedCards] = useState<SavedPaymentCard[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('buykit_saved_cards_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return INITIAL_SAVED_CARDS;
+  });
+  const [accountSubPageResetSignal, setAccountSubPageResetSignal] = useState<number>(0);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState<boolean>(false);
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTabKey>('profile');
-  const [paymentMethod, setPaymentMethod] = useState<'cod' | 'card_express'>('card_express');
-  const [selectedHubName] = useState('Standard Islandwide Delivery');
+  const [paymentMethod, setPaymentMethod] = useState<string>('card_express');
+  const [selectedHubName, setSelectedHubName] = useState<string>('Standard Islandwide Delivery');
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [toastBanner, setToastBanner] = useState<string | null>(null);
   const [isLowConnectionMode] = useState<boolean>(() => detectSlowConnection());
@@ -811,7 +1071,16 @@ function StorefrontApp() {
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed;
+            return parsed.map((n: UserNotificationRecord) =>
+              n.id === 'welcome_buykit_starter' && String(n.title || '').includes('5,000')
+                ? {
+                    ...n,
+                    title: 'Welcome to BuyKit with Pramu — Flash Sales & LKR Deals Ready!',
+                    message:
+                      'Explore Sri Lanka Flash Sale deals, Free Delivery hubs, and verified Express Delivery in LKR.',
+                  }
+                : n
+            );
           }
         }
       } catch {
@@ -824,9 +1093,9 @@ function StorefrontApp() {
           userId: 'guest_shopper',
           category: 'promos',
           eventType: 'welcome',
-          title: 'Welcome to BuyKit with Pramu — Rs. 5,000 Starter Voucher Ready!',
+          title: 'Welcome to BuyKit with Pramu — Flash Sales & LKR Deals Ready!',
           message:
-            'Unlock exclusive Sri Lanka Flash Sale deals, Free Delivery hubs, and instant LKR savings on your first order.',
+            'Explore Sri Lanka Flash Sale deals, Free Delivery hubs, and verified Express Delivery in LKR.',
           actionType: 'open_deals',
           relatedId: 'deals',
           trackingNumber: '',
@@ -1070,7 +1339,7 @@ function StorefrontApp() {
     setLocalNotifications((prev) => [rec, ...prev.slice(0, 99)]);
   };
 
-  // Persist Dynamic Store Coupons & Welcome Popup Poster Config
+  // Persist Dynamic Store Coupons, Registration Perks & Welcome Popup Poster Config
   useEffect(() => {
     try {
       window.localStorage.setItem('buykit_store_coupons_v1', JSON.stringify(storeCoupons));
@@ -1082,6 +1351,17 @@ function StorefrontApp() {
   useEffect(() => {
     try {
       window.localStorage.setItem(
+        'buykit_registration_perks_v1',
+        JSON.stringify(registrationPerks)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [registrationPerks]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
         'buykit_welcome_popup_v1',
         JSON.stringify(welcomePopupConfig)
       );
@@ -1089,6 +1369,154 @@ function StorefrontApp() {
       // ignore storage errors
     }
   }, [welcomePopupConfig]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('buykit_settings_v1', JSON.stringify(storefrontSettings));
+    } catch {
+      // ignore storage errors
+    }
+    const cleanSiteName = (storefrontSettings.brandName || 'buykit with pramu').trim();
+    document.title = `${cleanSiteName} — Global Marketplace & Deals`;
+  }, [storefrontSettings]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('buykit_saved_cards_v1', JSON.stringify(savedCards));
+    } catch {
+      // ignore storage errors
+    }
+  }, [savedCards]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('buykit_delivery_methods_v1', JSON.stringify(deliveryMethods));
+    } catch {
+      // ignore storage errors
+    }
+  }, [deliveryMethods]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('buykit_payment_methods_v1', JSON.stringify(paymentMethods));
+    } catch {
+      // ignore storage errors
+    }
+  }, [paymentMethods]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('buykit_pickup_hubs_v1', JSON.stringify(pickupHubs));
+    } catch {
+      // ignore storage errors
+    }
+  }, [pickupHubs]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('buykit_categories_v1', JSON.stringify(storefrontCategories));
+    } catch {
+      // ignore storage errors
+    }
+  }, [storefrontCategories]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('buykit_agents_v1', JSON.stringify(autonomousAgents));
+    } catch {
+      // ignore storage errors
+    }
+  }, [autonomousAgents]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'buykit_agent_logs_v1',
+        JSON.stringify(agentExecutionLogs.slice(0, 80))
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [agentExecutionLogs]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('buykit_user_balances_v1', JSON.stringify(userBalanceLedgers));
+    } catch {
+      // ignore storage errors
+    }
+  }, [userBalanceLedgers]);
+
+  const currentUserBalance = useMemo<UserBalanceLedger>(() => {
+    const activeUid = currentUser?.uid || 'guest_shopper';
+    const found = userBalanceLedgers.find((b) => b.userId === activeUid);
+    if (found) return found;
+    return {
+      userId: activeUid,
+      email: currentUser?.email || userEmail || 'shopper@buykit.lk',
+      displayName: currentUser?.displayName || fullName || 'BuyKit Shopper',
+      coinsBalance: DEFAULT_STARTER_COINS,
+      walletBalanceLkr: 0,
+    };
+  }, [userBalanceLedgers, currentUser, userEmail, fullName]);
+
+  const upsertFirestoreDocPreservingCreatedAt = async (
+    colName: string,
+    docId: string,
+    payload: Record<string, unknown>
+  ) => {
+    const cleanId = sanitizeId(docId);
+    const ref = doc(db, colName, cleanId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  };
+
+  const syncCatalogProductToFirestore = async (
+    prod: MarketplaceProduct,
+    isDeleted = false
+  ) => {
+    if (!isCurrentUserAdmin) return;
+    const productId = sanitizeId(prod.id);
+    try {
+      await upsertFirestoreDocPreservingCreatedAt('catalog_items', productId, {
+        productId,
+        title: (prod.title || 'BuyKit Product').slice(0, 160),
+        tagline: (prod.tagline || '').slice(0, 200),
+        category: (prod.category || 'Audio & Headphones').slice(0, 80),
+        dealType: prod.dealType || 'standard',
+        dealLabel: (prod.dealLabel || '').slice(0, 80),
+        price: Math.max(0, Math.round(prod.price || 0)),
+        originalPrice: Math.max(0, Math.round(prod.originalPrice || prod.price || 0)),
+        newUserPrice: Math.max(0, Math.round(prod.newUserPrice ?? prod.price ?? 0)),
+        rating: Math.min(5, Math.max(0, Number(prod.rating || 4.8))),
+        soldCount: Math.max(0, Math.round(prod.soldCount || 0)),
+        stockRemaining: Math.max(0, Math.round(prod.stockRemaining ?? 0)),
+        totalStock: Math.max(0, Math.round(prod.totalStock ?? 100)),
+        freeShipping: Boolean(prod.freeShipping),
+        codEligible: Boolean(prod.codEligible),
+        storeName: (prod.storeName || 'BuyKit Official Store').slice(0, 100),
+        imageUrl: (
+          prod.imageUrl ||
+          '/src/assets/images/product_audio_headphones_1794121197272.jpg'
+        ).slice(0, 199000),
+        description: (prod.description || '').slice(0, 2000),
+        isDeleted: Boolean(isDeleted),
+      });
+    } catch (err) {
+      console.warn('catalog_items sync warning:', err);
+    }
+  };
 
   // Show Startup Welcome Popup Poster on site entry if enabled by Admin
   useEffect(() => {
@@ -1392,6 +1820,7 @@ function StorefrontApp() {
         const nextStock = item.stockRemaining > 0 ? 0 : Math.max(12, Math.round(item.totalStock * 0.25));
         const updatedItem = { ...item, stockRemaining: nextStock };
         setSelectedProduct((curr) => (curr && curr.id === productId ? updatedItem : curr));
+        void syncCatalogProductToFirestore(updatedItem, false);
         showToast(
           nextStock > 0
             ? `"${item.title}" is now IN STOCK (${nextStock} units available).`
@@ -1478,10 +1907,10 @@ function StorefrontApp() {
     }
   }, [selectedProduct]);
 
-  // Combine Product-Specific Coupons (added by Admin) with Storewide Checkout Coupons
+  // Combine Product-Specific Coupons (added by Admin) with Storewide & Welcome Perks Coupons
   const getCombinedProductCoupons = (product: MarketplaceProduct) => {
     const customCoupons = product.productCoupons || [];
-    return [...customCoupons, ...storeCoupons];
+    return [...customCoupons, ...effectiveCheckoutCoupons];
   };
 
   // Calculate active coupon savings inside Product View
@@ -1743,7 +2172,7 @@ function StorefrontApp() {
             summaryTitle: String(d.summaryTitle || 'Order'),
             itemCount: Number(d.itemCount || 1),
             totalAmount: Number(d.totalAmount || 0),
-            paymentMethod: d.paymentMethod === 'card_express' ? 'card_express' : 'cod',
+            paymentMethod: String(d.paymentMethod || 'cod'),
             paymentLabel: String(d.paymentLabel || d.paymentMethod || 'Card / COD'),
             pickupHubName: String(d.pickupHubName || 'Standard Hub'),
             status: (d.status as OrderStatusValue) || 'processing',
@@ -1760,10 +2189,69 @@ function StorefrontApp() {
       }
     );
 
+    const unsubBalances = onSnapshot(
+      collection(db, 'user_balances'),
+      (snap) => {
+        if (snap.empty) return;
+        const remoteList: UserBalanceLedger[] = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            userId: String(d.userId || docSnap.id),
+            email: String(d.email || ''),
+            displayName: String(d.displayName || 'BuyKit Shopper'),
+            coinsBalance: Number(d.coinsBalance ?? DEFAULT_STARTER_COINS),
+            walletBalanceLkr: Number(d.walletBalanceLkr ?? 0),
+          };
+        });
+        setUserBalanceLedgers((prev) => {
+          const map = new Map<string, UserBalanceLedger>();
+          prev.forEach((b) => map.set(b.userId, b));
+          remoteList.forEach((b) => map.set(b.userId, b));
+          return Array.from(map.values());
+        });
+      },
+      (err) => {
+        console.warn('user_balances admin listener warning:', err);
+      }
+    );
+
+    const unsubAgents = onSnapshot(
+      collection(db, 'autonomous_agents'),
+      (snap) => {
+        if (snap.empty) return;
+        const remoteAgents: AutonomousAgentConfig[] = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            agentId: String(d.agentId || docSnap.id),
+            name: String(d.name || 'Site Agent'),
+            role: (d.role as AutonomousAgentConfig['role']) || 'custom',
+            description: String(d.description || 'Autonomous storefront worker'),
+            enabled: Boolean(d.enabled),
+            autoApply: Boolean(d.autoApply),
+            intervalSeconds: Number(d.intervalSeconds || 20),
+            runCount: Number(d.runCount || 0),
+            lastRunAtMs: Number(d.lastRunAtMs || 0),
+            lastSummary: String(d.lastSummary || ''),
+          };
+        });
+        setAutonomousAgents((prev) => {
+          const map = new Map<string, AutonomousAgentConfig>();
+          prev.forEach((a) => map.set(a.agentId, a));
+          remoteAgents.forEach((a) => map.set(a.agentId, a));
+          return Array.from(map.values());
+        });
+      },
+      (err) => {
+        console.warn('autonomous_agents listener warning:', err);
+      }
+    );
+
     return () => {
       unsubAdmins();
       unsubNotifs();
       unsubAdminOrders();
+      unsubBalances();
+      unsubAgents();
     };
   }, [authReady, currentUser, isCurrentUserAdmin]);
 
@@ -1879,7 +2367,7 @@ function StorefrontApp() {
             summaryTitle: String(d.summaryTitle || 'Order'),
             itemCount: Number(d.itemCount || 1),
             totalAmount: Number(d.totalAmount || 0),
-            paymentMethod: d.paymentMethod === 'card_express' ? 'card_express' : 'cod',
+            paymentMethod: String(d.paymentMethod || 'cod'),
             pickupHubName: String(d.pickupHubName || 'Standard Delivery'),
             status: (d.status as OrderStatusValue) || 'processing',
             createdAtMs: createdMs,
@@ -2001,12 +2489,38 @@ function StorefrontApp() {
       }
     );
 
+    const unsubMyBalance = onSnapshot(
+      doc(db, 'user_balances', uid),
+      (snap) => {
+        if (snap.exists()) {
+          const d = snap.data();
+          const syncedLedger: UserBalanceLedger = {
+            userId: uid,
+            email: String(d.email || currentUser.email || ''),
+            displayName: String(d.displayName || currentUser.displayName || 'BuyKit Shopper'),
+            coinsBalance: Number(d.coinsBalance ?? DEFAULT_STARTER_COINS),
+            walletBalanceLkr: Number(d.walletBalanceLkr ?? 0),
+          };
+          setUserBalanceLedgers((prev) => {
+            const exists = prev.some((b) => b.userId === uid);
+            return exists
+              ? prev.map((b) => (b.userId === uid ? syncedLedger : b))
+              : [syncedLedger, ...prev];
+          });
+        }
+      },
+      (err) => {
+        console.warn('user_balances owner listener warning:', err);
+      }
+    );
+
     return () => {
       unsubProfile();
       unsubCart();
       unsubOrders();
       unsubWishlist();
       unsubUserNotifications();
+      unsubMyBalance();
     };
   }, [authReady, currentUser]);
 
@@ -2154,6 +2668,416 @@ function StorefrontApp() {
     };
   }, [authReady]);
 
+  // 3B. Public Marketplace Configuration & Live Catalog Listeners (Settings, Delivery, Payment, Categories, Hubs, Coupons, Catalog)
+  useEffect(() => {
+    if (!authReady) return;
+
+    const unsubSettings = onSnapshot(
+      doc(db, 'storefront_settings', 'main'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const d = snap.data();
+        setStorefrontSettings((prev) => ({
+          ...prev,
+          settingId: 'main',
+          brandName: String(d.brandName || prev.brandName),
+          brandSubtitle: String(d.brandSubtitle ?? prev.brandSubtitle),
+          announcementEnabled: Boolean(d.announcementEnabled),
+          announcementText: String(d.announcementText ?? prev.announcementText),
+          heroSectionTitle: String(d.heroSectionTitle || prev.heroSectionTitle),
+          cartHelperText: String(d.cartHelperText ?? prev.cartHelperText),
+          checkoutHelperText: String(d.checkoutHelperText ?? prev.checkoutHelperText),
+          supportPhone: String(d.supportPhone ?? prev.supportPhone),
+          supportEmail: String(d.supportEmail ?? prev.supportEmail),
+          footerCopyrightText: String(d.footerCopyrightText ?? prev.footerCopyrightText),
+          platformFeeType: d.platformFeeType === 'percent' ? 'percent' : 'flat',
+          platformFeeValue: Number(d.platformFeeValue ?? prev.platformFeeValue),
+          taxPercent: Number(d.taxPercent ?? prev.taxPercent),
+          coinToLkrRate: Number(d.coinToLkrRate ?? prev.coinToLkrRate),
+          maxCoinRedeemPercent: Number(d.maxCoinRedeemPercent ?? prev.maxCoinRedeemPercent),
+          coinEarnRatePercent: Number(d.coinEarnRatePercent ?? prev.coinEarnRatePercent),
+          minOrderAmountLkr: Number(d.minOrderAmountLkr ?? prev.minOrderAmountLkr),
+          freeShippingThresholdLkr: Number(
+            d.freeShippingThresholdLkr ?? prev.freeShippingThresholdLkr
+          ),
+          autoAgentEnabled: Boolean(d.autoAgentEnabled),
+          autoAgentTickSeconds: Number(d.autoAgentTickSeconds ?? prev.autoAgentTickSeconds),
+        }));
+      },
+      (err) => console.warn('storefront_settings listener warning:', err)
+    );
+
+    const unsubDelivery = onSnapshot(
+      collection(db, 'delivery_methods'),
+      (snap) => {
+        if (snap.empty) return;
+        const list: DeliveryMethodConfig[] = snap.docs
+          .map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              methodId: String(d.methodId || docSnap.id),
+              code: String(d.code || docSnap.id),
+              name: String(d.name || 'Delivery Method'),
+              etaText: String(d.etaText || '2–4 days'),
+              description: String(d.description || ''),
+              feeType:
+                d.feeType === 'free' || d.feeType === 'percent' ? d.feeType : ('flat' as const),
+              feeValue: Number(d.feeValue ?? 0),
+              freeOverLkr: Number(d.freeOverLkr ?? 0),
+              rebateLkr: Number(d.rebateLkr ?? 0),
+              badgeText: String(d.badgeText || ''),
+              isPickupHub: Boolean(d.isPickupHub),
+              enabled: Boolean(d.enabled),
+              sortOrder: Number(d.sortOrder ?? 10),
+            };
+          })
+          .sort((a, b) => a.sortOrder - b.sortOrder);
+        setDeliveryMethods(list);
+      },
+      (err) => console.warn('delivery_methods listener warning:', err)
+    );
+
+    const unsubPayment = onSnapshot(
+      collection(db, 'payment_methods'),
+      (snap) => {
+        if (snap.empty) return;
+        const list: PaymentMethodConfig[] = snap.docs
+          .map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              methodId: String(d.methodId || docSnap.id),
+              code: String(d.code || docSnap.id),
+              name: String(d.name || 'Payment Option'),
+              subtitle: String(d.subtitle || ''),
+              badgeText: String(d.badgeText || ''),
+              instructions: String(d.instructions || ''),
+              adjustmentType: (d.adjustmentType as PaymentMethodConfig['adjustmentType']) || 'none',
+              adjustmentValue: Number(d.adjustmentValue ?? 0),
+              enabled: Boolean(d.enabled),
+              comingSoon: Boolean(d.comingSoon),
+              sortOrder: Number(d.sortOrder ?? 10),
+            };
+          })
+          .sort((a, b) => a.sortOrder - b.sortOrder);
+        setPaymentMethods(list);
+      },
+      (err) => console.warn('payment_methods listener warning:', err)
+    );
+
+    const unsubHubs = onSnapshot(
+      collection(db, 'pickup_hubs'),
+      (snap) => {
+        if (snap.empty) return;
+        const list: PickupHubConfig[] = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            hubId: String(d.hubId || docSnap.id),
+            name: String(d.name || 'Pickup Hub'),
+            city: String(d.city || 'Colombo'),
+            address: String(d.address || ''),
+            hours: String(d.hours || '9:00 AM – 8:00 PM'),
+            rebateLkr: Number(d.rebateLkr ?? 0),
+            enabled: Boolean(d.enabled),
+          };
+        });
+        setPickupHubs(list);
+      },
+      (err) => console.warn('pickup_hubs listener warning:', err)
+    );
+
+    const unsubCategories = onSnapshot(
+      collection(db, 'storefront_categories'),
+      (snap) => {
+        if (snap.empty) return;
+        setStorefrontCategories((prev) => {
+          const prevMap = new Map(prev.map((c) => [c.categoryId, c]));
+          const list: StorefrontCategoryConfig[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              const cid = String(d.categoryId || docSnap.id);
+              const existingLocal = prevMap.get(cid);
+              const remoteImg = String(d.imageUrl || '');
+              const keptImg =
+                existingLocal?.imageUrl && existingLocal.imageUrl.startsWith('data:')
+                  ? existingLocal.imageUrl
+                  : resolveAssetUrl(
+                      remoteImg || '/src/assets/images/product_audio_headphones_1794121197272.jpg'
+                    );
+              return {
+                categoryId: cid,
+                name: String(d.name || 'Category'),
+                imageUrl: keptImg,
+                enabled: Boolean(d.enabled),
+                sortOrder: Number(d.sortOrder ?? 10),
+              };
+            })
+            .sort((a, b) => a.sortOrder - b.sortOrder);
+          return list;
+        });
+      },
+      (err) => console.warn('storefront_categories listener warning:', err)
+    );
+
+    const unsubCoupons = onSnapshot(
+      collection(db, 'store_coupons'),
+      (snap) => {
+        if (snap.empty) return;
+        const list: CouponOption[] = snap.docs
+          .filter((docSnap) => docSnap.data().enabled !== false)
+          .map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: String(d.couponId || docSnap.id),
+              code: String(d.code || 'COUPON'),
+              title: String(d.title || 'Store Coupon'),
+              subtitle: String(d.subtitle || ''),
+              type:
+                d.type === 'percent' || d.type === 'flat' ? d.type : ('none' as const),
+              value: Number(d.value ?? 0),
+              maxCap: Number(d.maxCap ?? 0),
+              minSpend: Number(d.minSpend ?? 0),
+              badgeText: String(d.badgeText || ''),
+            };
+          });
+        if (list.length > 0) setStoreCoupons(list);
+      },
+      (err) => console.warn('store_coupons listener warning:', err)
+    );
+
+    const unsubRegPerks = onSnapshot(
+      collection(db, 'registration_perks'),
+      (snap) => {
+        const list: RegistrationPerkConfig[] = snap.docs
+          .map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              perkId: String(d.perkId || docSnap.id),
+              title: String(d.title || 'Welcome Offer'),
+              badgeText: String(d.badgeText || ''),
+              description: String(d.description || ''),
+              perkType:
+                d.perkType === 'starter_coins' ||
+                d.perkType === 'free_shipping' ||
+                d.perkType === 'custom_gift'
+                  ? d.perkType
+                  : ('coupon_discount' as const),
+              couponCode: String(d.couponCode || ''),
+              discountType: d.discountType === 'percent' ? ('percent' as const) : ('flat' as const),
+              discountValue: Number(d.discountValue ?? 0),
+              minSpend: Number(d.minSpend ?? 0),
+              maxCap: Number(d.maxCap ?? 0),
+              bonusCoins: Number(d.bonusCoins ?? 0),
+              enabled: d.enabled !== false,
+              sortOrder: Number(d.sortOrder ?? 10),
+            };
+          })
+          .sort((a, b) => a.sortOrder - b.sortOrder);
+        setRegistrationPerks(list);
+      },
+      (err) => console.warn('registration_perks listener warning:', err)
+    );
+
+    const unsubCatalog = onSnapshot(
+      collection(db, 'catalog_items'),
+      (snap) => {
+        if (snap.empty) return;
+        const deletedIds = new Set<string>();
+        const remoteMap = new Map<string, ReturnType<typeof snap.docs[0]['data']>>();
+        snap.docs.forEach((docSnap) => {
+          const d = docSnap.data();
+          const pid = String(d.productId || docSnap.id);
+          if (d.isDeleted === true) {
+            deletedIds.add(pid);
+          } else {
+            remoteMap.set(pid, d);
+          }
+        });
+
+        setCatalog((prev) => {
+          const nextList: MarketplaceProduct[] = [];
+          const seenCleanIds = new Set<string>();
+
+          for (const item of prev) {
+            const cleanId = sanitizeId(item.id);
+            if (deletedIds.has(cleanId) || deletedIds.has(item.id)) {
+              continue;
+            }
+            const r = remoteMap.get(cleanId) || remoteMap.get(item.id);
+            if (r) {
+              seenCleanIds.add(cleanId);
+              nextList.push({
+                ...item,
+                title: String(r.title || item.title),
+                tagline: String(r.tagline ?? item.tagline),
+                category: String(r.category || item.category),
+                dealType: (r.dealType as DealTier) || item.dealType,
+                dealLabel: String(r.dealLabel ?? item.dealLabel),
+                price: Number(r.price ?? item.price),
+                originalPrice: Number(r.originalPrice ?? item.originalPrice),
+                newUserPrice: Number(r.newUserPrice ?? item.newUserPrice),
+                rating: Number(r.rating ?? item.rating),
+                soldCount: Number(r.soldCount ?? item.soldCount),
+                stockRemaining: Number(r.stockRemaining ?? item.stockRemaining),
+                totalStock: Number(r.totalStock ?? item.totalStock),
+                freeShipping: Boolean(r.freeShipping),
+                codEligible: Boolean(r.codEligible),
+                storeName: String(r.storeName || item.storeName),
+                imageUrl: resolveAssetUrl(String(r.imageUrl || item.imageUrl)),
+                description: String(r.description ?? item.description),
+              });
+            } else {
+              seenCleanIds.add(cleanId);
+              nextList.push(item);
+            }
+          }
+
+          remoteMap.forEach((r, pid) => {
+            if (!seenCleanIds.has(pid)) {
+              const priceVal = Number(r.price || 1000);
+              const origVal = Number(r.originalPrice || priceVal);
+              const newUserVal = Number(r.newUserPrice || priceVal);
+              nextList.unshift({
+                id: pid,
+                title: String(r.title || 'BuyKit Product'),
+                tagline: String(r.tagline || ''),
+                category: String(r.category || 'Audio & Headphones'),
+                dealType: (r.dealType as DealTier) || 'standard',
+                dealLabel: String(r.dealLabel || 'BuyKit Deal'),
+                price: priceVal,
+                originalPrice: origVal,
+                newUserPrice: newUserVal,
+                rating: Number(r.rating || 4.8),
+                soldCount: Number(r.soldCount || 15),
+                stockRemaining: Number(r.stockRemaining ?? 20),
+                totalStock: Number(r.totalStock ?? 100),
+                freeShipping: Boolean(r.freeShipping),
+                codEligible: Boolean(r.codEligible),
+                storeName: String(r.storeName || 'BuyKit Official Store'),
+                imageUrl: resolveAssetUrl(
+                  String(
+                    r.imageUrl ||
+                      '/src/assets/images/product_audio_headphones_1794121197272.jpg'
+                  )
+                ),
+                description: String(r.description || ''),
+                specs: ['Verified Quality', 'BuyKit LKR Warranty', 'Fast Islandwide Shipping'],
+              });
+            }
+          });
+
+          return nextList;
+        });
+      },
+      (err) => console.warn('catalog_items listener warning:', err)
+    );
+
+    return () => {
+      unsubSettings();
+      unsubDelivery();
+      unsubPayment();
+      unsubHubs();
+      unsubCategories();
+      unsubCoupons();
+      unsubRegPerks();
+      unsubCatalog();
+    };
+  }, [authReady]);
+
+  // 3C. Always-Running Autonomous Background Site Agents Engine
+  const agentLoopStateRef = useRef({
+    autonomousAgents,
+    catalog,
+    combinedAdminOrders,
+    storeCoupons,
+    deliveryMethods,
+    paymentMethods,
+    storefrontSettings,
+    userBalanceLedgers,
+    countdownSeconds,
+    isCurrentUserAdmin,
+  });
+  agentLoopStateRef.current = {
+    autonomousAgents,
+    catalog,
+    combinedAdminOrders,
+    storeCoupons,
+    deliveryMethods,
+    paymentMethods,
+    storefrontSettings,
+    userBalanceLedgers,
+    countdownSeconds,
+    isCurrentUserAdmin,
+  };
+
+  const executeAgentPassRef = useRef<(forceAll?: boolean) => void>(() => {});
+  executeAgentPassRef.current = (forceAll = false) => {
+    const snap = agentLoopStateRef.current;
+    if (!forceAll && !snap.storefrontSettings.autoAgentEnabled) return;
+
+    const result = runAutonomousAgentPass({
+      agents: snap.autonomousAgents,
+      catalog: snap.catalog,
+      orders: snap.combinedAdminOrders,
+      coupons: snap.storeCoupons,
+      deliveryMethods: snap.deliveryMethods,
+      paymentMethods: snap.paymentMethods,
+      settings: snap.storefrontSettings,
+      userBalances: snap.userBalanceLedgers,
+      countdownSeconds: snap.countdownSeconds,
+      nowMs: Date.now(),
+      forceAll,
+    });
+
+    if (result.updatedCatalog) {
+      setCatalog(result.updatedCatalog);
+      if (snap.isCurrentUserAdmin) {
+        const oldById = new Map(snap.catalog.map((p) => [p.id, p]));
+        result.updatedCatalog.forEach((prod) => {
+          const prevProd = oldById.get(prod.id);
+          if (
+            !prevProd ||
+            prevProd.price !== prod.price ||
+            prevProd.originalPrice !== prod.originalPrice ||
+            prevProd.stockRemaining !== prod.stockRemaining ||
+            prevProd.dealLabel !== prod.dealLabel
+          ) {
+            void syncCatalogProductToFirestore(prod, false);
+          }
+        });
+      }
+    }
+
+    if (result.orderStatusUpdates.length > 0) {
+      result.orderStatusUpdates.forEach(({ order, nextStatus }) => {
+        if (snap.isCurrentUserAdmin) {
+          void handleUpdateAdminOrderStatus(order, nextStatus);
+        } else {
+          setLocalAdminOrders((prev) =>
+            prev.map((o) =>
+              o.orderId === order.orderId
+                ? { ...o, status: nextStatus, updatedAtMs: Date.now() }
+                : o
+            )
+          );
+        }
+      });
+    }
+
+    setAutonomousAgents(result.updatedAgents);
+    if (result.newLogs.length > 0) {
+      setAgentExecutionLogs((prev) => [...result.newLogs, ...prev].slice(0, 80));
+    }
+  };
+
+  useEffect(() => {
+    if (!storefrontSettings.autoAgentEnabled) return;
+    const tickMs = Math.max(5, Number(storefrontSettings.autoAgentTickSeconds || 20)) * 1000;
+    const intervalId = window.setInterval(() => {
+      executeAgentPassRef.current(false);
+    }, tickMs);
+    return () => window.clearInterval(intervalId);
+  }, [storefrontSettings.autoAgentEnabled, storefrontSettings.autoAgentTickSeconds]);
+
   // Compute dynamic average star rating & review/question counts for any product
   const getProductRatingStats = (product: MarketplaceProduct) => {
     const cleanProdId = sanitizeId(product.id);
@@ -2198,7 +3122,10 @@ function StorefrontApp() {
 
   // Effective unit price in LKR
   const getEffectivePrice = (product: MarketplaceProduct): number => {
-    if (product.dealType === 'new_user' || newUserDealClaimed) {
+    if (
+      product.dealType === 'new_user' ||
+      (newUserDealClaimed && enabledRegistrationPerks.length > 0)
+    ) {
       return product.newUserPrice;
     }
     return product.price;
@@ -2694,12 +3621,17 @@ function StorefrontApp() {
   };
 
   const handleClaimNewUserVoucher = async () => {
+    if (enabledRegistrationPerks.length === 0) {
+      showToast('No active registration perks right now. Check back later for new campaigns.');
+      return;
+    }
     if (!currentUser) {
       setPendingCartProduct(null);
       setPendingBuyNowMode(false);
       setIsAuthModalOpen(true);
       return;
     }
+    const primaryPerk = enabledRegistrationPerks[0];
     const userPath = `users/${currentUser.uid}`;
     try {
       await updateDoc(doc(db, 'users', currentUser.uid), {
@@ -2717,13 +3649,16 @@ function StorefrontApp() {
         targetUserId: currentUser.uid,
         category: 'promos',
         eventType: 'voucher_claimed',
-        title: 'Rs. 5,000 New User Starter Voucher Unlocked!',
+        title: `Welcome Perk Unlocked: ${primaryPerk.title}`,
         message:
-          'Extra LKR Starter Pass discounts are now active across eligible BuyKit with Pramu products.',
+          primaryPerk.description ||
+          `Active registration reward from BuyKit with Pramu${
+            primaryPerk.couponCode ? ` (Code: ${primaryPerk.couponCode})` : ''
+          }.`,
         actionType: 'open_deals',
-        relatedId: 'new_user_voucher',
+        relatedId: primaryPerk.perkId || 'registration_perk',
       });
-      showToast('New User Welcome Voucher activated! Extra LKR discounts unlocked across all deals.');
+      showToast(`Activated "${primaryPerk.title}"!`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, userPath);
     }
@@ -2738,7 +3673,14 @@ function StorefrontApp() {
     couponDiscount: number;
     deliveryFee: number;
     deliveryMethodLabel: string;
+    paymentMethodCode?: string;
     paymentMethodLabel: string;
+    coinsRedeemedCount?: number;
+    coinsDiscountAmount?: number;
+    walletCreditApplied?: number;
+    estimatedCoinsEarned?: number;
+    platformFeeAmount?: number;
+    taxAmount?: number;
     suppressAutoRedirect?: boolean;
   }) => {
     if (activeCheckoutItems.length === 0) return;
@@ -2766,7 +3708,12 @@ function StorefrontApp() {
       .join(', ')
       .slice(0, VALIDATION_LIMITS.MAX_SUMMARY);
     const cleanItemCount = Math.min(500, Math.max(1, totalItemsCount));
-    const cleanTotalAmount = Math.max(1, Math.round(summary.finalPayableAmount));
+    const cleanTotalAmount = Math.max(0, Math.round(summary.finalPayableAmount));
+    const effectivePaymentMethod = (
+      summary.paymentMethodCode ||
+      paymentMethod ||
+      'card_express'
+    ).slice(0, 40);
     const cleanHubName = selectedHubName.slice(0, VALIDATION_LIMITS.MAX_HUB_NAME);
     const cleanSummary = summaryText || 'BuyKit Marketplace Order';
     const invoiceLineItems = activeCheckoutItems.map((item) => ({
@@ -2785,6 +3732,86 @@ function StorefrontApp() {
     const createdTimestampMs = Date.now();
     const realTrackingNumber = generateRealTrackingNumber(createdTimestampMs);
     const formattedFullAddress = `${cleanAddress}${cityDistrict ? `, ${cityDistrict}` : ''} (${cleanPostal})`;
+
+    const applyOrderBalanceSettlement = async (targetUser: User | null) => {
+      const uid = targetUser?.uid || 'guest_shopper';
+      const redeemedCoins = Math.max(0, Math.round(summary.coinsRedeemedCount || 0));
+      const earnedCoins = Math.max(0, Math.round(summary.estimatedCoinsEarned || 0));
+      const walletUsed = Math.max(0, Math.round(summary.walletCreditApplied || 0));
+
+      const baseBalance =
+        userBalanceLedgers.find((b) => b.userId === uid) || {
+          userId: uid,
+          email: targetUser?.email || userEmail || 'shopper@buykit.lk',
+          displayName: targetUser?.displayName || fullName || 'BuyKit Shopper',
+          coinsBalance: DEFAULT_STARTER_COINS,
+          walletBalanceLkr: 0,
+        };
+
+      const nextCoins = Math.max(0, baseBalance.coinsBalance - redeemedCoins + earnedCoins);
+      const nextWallet = Math.max(0, baseBalance.walletBalanceLkr - walletUsed);
+
+      const updatedLedger: UserBalanceLedger = {
+        userId: uid,
+        email: (targetUser?.email || baseBalance.email || '').slice(0, 160),
+        displayName: (
+          targetUser?.displayName ||
+          baseBalance.displayName ||
+          fullName ||
+          'BuyKit Shopper'
+        ).slice(0, 80),
+        coinsBalance: nextCoins,
+        walletBalanceLkr: nextWallet,
+      };
+
+      setUserBalanceLedgers((prev) => {
+        const exists = prev.some((b) => b.userId === uid);
+        return exists
+          ? prev.map((b) => (b.userId === uid ? updatedLedger : b))
+          : [updatedLedger, ...prev];
+      });
+
+      if (targetUser) {
+        try {
+          const balRef = doc(db, 'user_balances', uid);
+          const balSnap = await getDoc(balRef);
+          if (balSnap.exists()) {
+            const existing = balSnap.data();
+            const existingCoins = Number(existing.coinsBalance ?? DEFAULT_STARTER_COINS);
+            const existingWallet = Number(existing.walletBalanceLkr ?? 0);
+            const ruleSafeCoins = isCurrentUserAdmin
+              ? nextCoins
+              : Math.min(nextCoins, existingCoins + 5000);
+            const ruleSafeWallet = isCurrentUserAdmin
+              ? nextWallet
+              : Math.min(nextWallet, existingWallet);
+            await updateDoc(balRef, {
+              email: updatedLedger.email,
+              displayName: updatedLedger.displayName,
+              coinsBalance: Math.max(0, Math.round(ruleSafeCoins)),
+              walletBalanceLkr: Math.max(0, Math.round(ruleSafeWallet)),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const ruleSafeCreateCoins = isCurrentUserAdmin
+              ? nextCoins
+              : Math.min(2000, Math.max(0, Math.round(nextCoins)));
+            const ruleSafeCreateWallet = isCurrentUserAdmin ? nextWallet : 0;
+            await setDoc(balRef, {
+              userId: uid,
+              email: updatedLedger.email,
+              displayName: updatedLedger.displayName,
+              coinsBalance: ruleSafeCreateCoins,
+              walletBalanceLkr: ruleSafeCreateWallet,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (balErr) {
+          console.warn('user_balances settlement warning:', balErr);
+        }
+      }
+    };
 
     // If guest user clicks Place Order, create a live demo order and remove ONLY checked-out items
     if (!currentUser) {
@@ -2820,7 +3847,7 @@ function StorefrontApp() {
         summaryTitle: cleanSummary,
         itemCount: cleanItemCount,
         totalAmount: cleanTotalAmount,
-        paymentMethod,
+        paymentMethod: effectivePaymentMethod,
         status: 'preparing',
         createdAtMs: createdTimestampMs,
         updatedAtMs: createdTimestampMs,
@@ -2834,7 +3861,7 @@ function StorefrontApp() {
         summaryTitle: cleanSummary,
         itemCount: cleanItemCount,
         totalAmount: cleanTotalAmount,
-        paymentMethod,
+        paymentMethod: effectivePaymentMethod,
         pickupHubName: cleanHubName,
         status: 'preparing',
         createdAtMs: createdTimestampMs,
@@ -2857,6 +3884,7 @@ function StorefrontApp() {
         setGuestCartItems((prev) => prev.filter((item) => !checkedOutIdSet.has(item.id)));
         setSelectedCartItemIds((prev) => prev.filter((id) => !checkedOutIdSet.has(id)));
       }
+      await applyOrderBalanceSettlement(null);
       setCheckoutSubmitting(false);
       setLastPlacedTrackableOrder(guestOrder);
 
@@ -2873,7 +3901,7 @@ function StorefrontApp() {
         summaryTitle: cleanSummary,
         itemCount: cleanItemCount,
         totalAmount: cleanTotalAmount,
-        paymentMethod,
+        paymentMethod: effectivePaymentMethod,
         paymentLabel: summary.paymentMethodLabel.slice(0, 140),
         pickupHubName: cleanHubName,
         status: 'preparing',
@@ -2937,7 +3965,7 @@ function StorefrontApp() {
       );
       const cleanPaymentLabel = (
         summary.paymentMethodLabel ||
-        (paymentMethod === 'cod' ? 'Cash on Delivery' : 'Card / Express')
+        (effectivePaymentMethod === 'cod' ? 'Cash on Delivery' : 'Card / Express')
       ).slice(0, 140);
 
       if (privSnap.exists()) {
@@ -2967,7 +3995,7 @@ function StorefrontApp() {
         summaryTitle: cleanSummary,
         itemCount: cleanItemCount,
         totalAmount: cleanTotalAmount,
-        paymentMethod,
+        paymentMethod: effectivePaymentMethod,
         pickupHubName: cleanHubName,
         status: 'preparing',
         createdAt: serverTimestamp(),
@@ -2988,7 +4016,7 @@ function StorefrontApp() {
           summaryTitle: cleanSummary,
           itemCount: cleanItemCount,
           totalAmount: cleanTotalAmount,
-          paymentMethod,
+          paymentMethod: effectivePaymentMethod,
           paymentLabel: cleanPaymentLabel,
           pickupHubName: cleanHubName,
           status: 'preparing',
@@ -3013,7 +4041,7 @@ function StorefrontApp() {
           summaryTitle: cleanSummary,
           itemCount: cleanItemCount,
           totalAmount: cleanTotalAmount,
-          paymentMethod,
+          paymentMethod: effectivePaymentMethod,
           paymentLabel: cleanPaymentLabel,
           pickupHubName: cleanHubName,
           status: 'preparing',
@@ -3022,6 +4050,8 @@ function StorefrontApp() {
         },
         ...prev,
       ]);
+
+      await applyOrderBalanceSettlement(currentUser);
 
       void pushAdminNotification({
         type: 'order_placed',
@@ -3087,7 +4117,7 @@ function StorefrontApp() {
         summaryTitle: cleanSummary,
         itemCount: cleanItemCount,
         totalAmount: cleanTotalAmount,
-        paymentMethod,
+        paymentMethod: effectivePaymentMethod,
         status: 'preparing',
         createdAtMs: createdTimestampMs,
         updatedAtMs: createdTimestampMs,
@@ -3101,7 +4131,7 @@ function StorefrontApp() {
         summaryTitle: cleanSummary,
         itemCount: cleanItemCount,
         totalAmount: cleanTotalAmount,
-        paymentMethod,
+        paymentMethod: effectivePaymentMethod,
         pickupHubName: cleanHubName,
         status: 'preparing',
         createdAtMs: createdTimestampMs,
@@ -3245,6 +4275,482 @@ function StorefrontApp() {
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `admin_orders/${order.orderId}`);
     }
+  };
+
+  // Admin Dashboard: Edit ANY Order Fields (summaryTitle, totalAmount, trackingNumber, pickupHubName, status)
+  const handleEditAdminOrder = async (
+    order: AdminOrderRecord,
+    updates: {
+      summaryTitle: string;
+      totalAmount: number;
+      trackingNumber: string;
+      pickupHubName: string;
+      status: OrderStatusValue;
+    }
+  ) => {
+    if (!isCurrentUserAdmin) {
+      showToast('Only authorized Admins can edit order details.');
+      return;
+    }
+    const cleanSummary = (updates.summaryTitle || order.summaryTitle).trim().slice(0, 200);
+    const cleanTotal = Math.max(0, Math.min(500000000, Math.round(updates.totalAmount || 0)));
+    const rawTracking = (updates.trackingNumber || order.trackingNumber || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9-]/g, '')
+      .slice(0, 40);
+    const cleanTracking =
+      rawTracking.length >= 8
+        ? rawTracking
+        : resolveOrderTrackingNumber({
+            id: order.orderId,
+            orderNumber: order.orderNumber,
+            createdAtMs: order.createdAtMs,
+          });
+    const cleanHub = (updates.pickupHubName || order.pickupHubName || 'Standard Hub')
+      .trim()
+      .slice(0, 120);
+    const nextStatus = updates.status || order.status;
+
+    setLocalAdminOrders((prev) =>
+      prev.map((o) =>
+        o.orderId === order.orderId
+          ? {
+              ...o,
+              summaryTitle: cleanSummary,
+              totalAmount: cleanTotal,
+              trackingNumber: cleanTracking,
+              pickupHubName: cleanHub,
+              status: nextStatus,
+              updatedAtMs: Date.now(),
+            }
+          : o
+      )
+    );
+    updateRealTrackingStatus(order.orderId, order.orderNumber, nextStatus);
+
+    if (!order.isLocalOnly) {
+      try {
+        await updateDoc(doc(db, 'admin_orders', order.orderId), {
+          summaryTitle: cleanSummary,
+          totalAmount: cleanTotal,
+          trackingNumber: cleanTracking,
+          pickupHubName: cleanHub,
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+        if (order.userId && order.userId !== 'guest_shopper') {
+          try {
+            await updateDoc(doc(db, 'users', order.userId, 'orders', order.orderId), {
+              summaryTitle: cleanSummary,
+              totalAmount: cleanTotal,
+              trackingNumber: cleanTracking,
+              pickupHubName: cleanHub,
+              status: nextStatus,
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // ignore missing customer subdoc
+          }
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `admin_orders/${order.orderId}`);
+      }
+    }
+    showToast(`Saved edits for Order #${order.orderNumber}!`);
+  };
+
+  // Admin Dashboard: Delete ANY Order from both admin_orders & users/{uid}/orders
+  const handleDeleteAdminOrder = async (order: AdminOrderRecord) => {
+    if (!isCurrentUserAdmin) {
+      showToast('Only authorized Admins can delete orders.');
+      return;
+    }
+    setLocalAdminOrders((prev) => prev.filter((o) => o.orderId !== order.orderId));
+    setOrders((prev) => prev.filter((o) => o.id !== order.orderId));
+    if (!order.isLocalOnly) {
+      try {
+        await deleteDoc(doc(db, 'admin_orders', order.orderId));
+      } catch {
+        // ignore if already removed
+      }
+      if (order.userId && order.userId !== 'guest_shopper') {
+        try {
+          await deleteDoc(doc(db, 'users', order.userId, 'orders', order.orderId));
+        } catch {
+          // ignore missing customer subdoc
+        }
+      }
+    }
+    showToast(`Deleted Order #${order.orderNumber}.`);
+  };
+
+  // Admin Dashboard: Delete Any Customer Review
+  const handleDeleteCustomerReview = async (reviewId: string) => {
+    if (!isCurrentUserAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'product_reviews', reviewId));
+      showToast('Deleted customer review.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `product_reviews/${reviewId}`);
+    }
+  };
+
+  // Admin Full-Site CRUD Handlers (Categories, Delivery Methods, Payment Methods, Pickup Hubs, Global Settings, Balances, Agents)
+  const handleSaveCategory = async (category: StorefrontCategoryConfig) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(category.categoryId || `cat_${Date.now()}`);
+    const normalized: StorefrontCategoryConfig = {
+      ...category,
+      categoryId: cleanId,
+      name: category.name.trim().slice(0, 80) || 'Category',
+      imageUrl: category.imageUrl || '/src/assets/images/product_audio_headphones_1794121197272.jpg',
+    };
+    setStorefrontCategories((prev) => {
+      const exists = prev.some((c) => c.categoryId === cleanId);
+      const next = exists
+        ? prev.map((c) => (c.categoryId === cleanId ? normalized : c))
+        : [...prev, normalized];
+      return [...next].sort((a, b) => a.sortOrder - b.sortOrder);
+    });
+    const firestoreImg =
+      normalized.imageUrl.length > 500
+        ? '/src/assets/images/product_audio_headphones_1794121197272.jpg'
+        : normalized.imageUrl;
+    try {
+      await upsertFirestoreDocPreservingCreatedAt('storefront_categories', cleanId, {
+        categoryId: cleanId,
+        name: normalized.name,
+        imageUrl: firestoreImg,
+        enabled: Boolean(normalized.enabled),
+        sortOrder: Number(normalized.sortOrder || 10),
+      });
+    } catch (err) {
+      console.warn('storefront_categories write warning:', err);
+    }
+    showToast(`Saved category "${normalized.name}"!`);
+  };
+
+  const handleDeleteCategory = async (categoryId: string) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(categoryId);
+    setStorefrontCategories((prev) => prev.filter((c) => c.categoryId !== cleanId));
+    try {
+      await deleteDoc(doc(db, 'storefront_categories', cleanId));
+    } catch {
+      // ignore if local-only
+    }
+    showToast('Deleted category.');
+  };
+
+  const handleSaveDeliveryMethod = async (method: DeliveryMethodConfig) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(method.methodId || `del_${Date.now()}`);
+    const normalized: DeliveryMethodConfig = {
+      ...method,
+      methodId: cleanId,
+      code: (method.code || cleanId).trim().slice(0, 40),
+      name: method.name.trim().slice(0, 100) || 'Delivery Method',
+      etaText: (method.etaText || '2–4 days').trim().slice(0, 80),
+      description: (method.description || '').trim().slice(0, 200),
+      badgeText: (method.badgeText || '').trim().slice(0, 40),
+    };
+    setDeliveryMethods((prev) => {
+      const exists = prev.some((d) => d.methodId === cleanId);
+      const next = exists
+        ? prev.map((d) => (d.methodId === cleanId ? normalized : d))
+        : [...prev, normalized];
+      return [...next].sort((a, b) => a.sortOrder - b.sortOrder);
+    });
+    try {
+      await upsertFirestoreDocPreservingCreatedAt('delivery_methods', cleanId, {
+        methodId: cleanId,
+        code: normalized.code,
+        name: normalized.name,
+        etaText: normalized.etaText,
+        description: normalized.description,
+        feeType: normalized.feeType,
+        feeValue: Math.max(0, Number(normalized.feeValue || 0)),
+        freeOverLkr: Math.max(0, Number(normalized.freeOverLkr || 0)),
+        rebateLkr: Math.max(0, Number(normalized.rebateLkr || 0)),
+        badgeText: normalized.badgeText,
+        isPickupHub: Boolean(normalized.isPickupHub),
+        enabled: Boolean(normalized.enabled),
+        sortOrder: Math.max(0, Number(normalized.sortOrder || 10)),
+      });
+    } catch (err) {
+      console.warn('delivery_methods write warning:', err);
+    }
+    showToast(`Saved delivery method "${normalized.name}"!`);
+  };
+
+  const handleDeleteDeliveryMethod = async (methodId: string) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(methodId);
+    setDeliveryMethods((prev) => prev.filter((d) => d.methodId !== cleanId));
+    try {
+      await deleteDoc(doc(db, 'delivery_methods', cleanId));
+    } catch {
+      // ignore if local-only
+    }
+    showToast('Deleted delivery method.');
+  };
+
+  const handleSavePaymentMethod = async (method: PaymentMethodConfig) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(method.methodId || `pay_${Date.now()}`);
+    const normalized: PaymentMethodConfig = {
+      ...method,
+      methodId: cleanId,
+      code: (method.code || cleanId).trim().slice(0, 40),
+      name: method.name.trim().slice(0, 100) || 'Payment Method',
+      subtitle: (method.subtitle || '').trim().slice(0, 160),
+      badgeText: (method.badgeText || '').trim().slice(0, 40),
+      instructions: (method.instructions || '').trim().slice(0, 300),
+    };
+    setPaymentMethods((prev) => {
+      const exists = prev.some((p) => p.methodId === cleanId);
+      const next = exists
+        ? prev.map((p) => (p.methodId === cleanId ? normalized : p))
+        : [...prev, normalized];
+      return [...next].sort((a, b) => a.sortOrder - b.sortOrder);
+    });
+    try {
+      await upsertFirestoreDocPreservingCreatedAt('payment_methods', cleanId, {
+        methodId: cleanId,
+        code: normalized.code,
+        name: normalized.name,
+        subtitle: normalized.subtitle,
+        badgeText: normalized.badgeText,
+        instructions: normalized.instructions,
+        adjustmentType: normalized.adjustmentType,
+        adjustmentValue: Math.max(0, Number(normalized.adjustmentValue || 0)),
+        enabled: Boolean(normalized.enabled),
+        comingSoon: Boolean(normalized.comingSoon),
+        sortOrder: Math.max(0, Number(normalized.sortOrder || 10)),
+      });
+    } catch (err) {
+      console.warn('payment_methods write warning:', err);
+    }
+    showToast(`Saved payment method "${normalized.name}"!`);
+  };
+
+  const handleDeletePaymentMethod = async (methodId: string) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(methodId);
+    setPaymentMethods((prev) => prev.filter((p) => p.methodId !== cleanId));
+    try {
+      await deleteDoc(doc(db, 'payment_methods', cleanId));
+    } catch {
+      // ignore
+    }
+    showToast('Deleted payment method.');
+  };
+
+  const handleSavePickupHub = async (hub: PickupHubConfig) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(hub.hubId || `hub_${Date.now()}`);
+    const normalized: PickupHubConfig = {
+      ...hub,
+      hubId: cleanId,
+      name: hub.name.trim().slice(0, 120) || 'Pickup Hub',
+      city: hub.city.trim().slice(0, 80) || 'Colombo',
+      address: hub.address.trim().slice(0, 240) || 'Colombo Central',
+      hours: hub.hours.trim().slice(0, 80) || '9:00 AM – 8:00 PM',
+    };
+    setPickupHubs((prev) => {
+      const exists = prev.some((h) => h.hubId === cleanId);
+      return exists ? prev.map((h) => (h.hubId === cleanId ? normalized : h)) : [...prev, normalized];
+    });
+    try {
+      await upsertFirestoreDocPreservingCreatedAt('pickup_hubs', cleanId, {
+        hubId: cleanId,
+        name: normalized.name,
+        city: normalized.city,
+        address: normalized.address,
+        hours: normalized.hours,
+        rebateLkr: Math.max(0, Number(normalized.rebateLkr || 0)),
+        enabled: Boolean(normalized.enabled),
+      });
+    } catch (err) {
+      console.warn('pickup_hubs write warning:', err);
+    }
+    showToast(`Saved pickup hub "${normalized.name}"!`);
+  };
+
+  const handleDeletePickupHub = async (hubId: string) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(hubId);
+    setPickupHubs((prev) => prev.filter((h) => h.hubId !== cleanId));
+    try {
+      await deleteDoc(doc(db, 'pickup_hubs', cleanId));
+    } catch {
+      // ignore
+    }
+    showToast('Deleted pickup hub.');
+  };
+
+  const handleSaveStorefrontSettings = async (nextSettings: StorefrontSettingsConfig) => {
+    if (!isCurrentUserAdmin) return;
+    const normalized: StorefrontSettingsConfig = {
+      ...nextSettings,
+      settingId: 'main',
+      brandName: (nextSettings.brandName || 'BuyKit with Pramu').trim().slice(0, 80),
+      brandSubtitle: (nextSettings.brandSubtitle || '').trim().slice(0, 120),
+      announcementText: (nextSettings.announcementText || '').trim().slice(0, 240),
+      heroSectionTitle: (nextSettings.heroSectionTitle || 'SuperDeals & Flash Offers')
+        .trim()
+        .slice(0, 120),
+      cartHelperText: (nextSettings.cartHelperText || '').trim().slice(0, 200),
+      checkoutHelperText: (nextSettings.checkoutHelperText || '').trim().slice(0, 200),
+      supportPhone: (nextSettings.supportPhone || '').trim().slice(0, 40),
+      supportEmail: (nextSettings.supportEmail || '').trim().slice(0, 120),
+      footerCopyrightText: (nextSettings.footerCopyrightText || '').trim().slice(0, 240),
+      coinToLkrRate: Math.max(0.01, Number(nextSettings.coinToLkrRate || 1)),
+      autoAgentTickSeconds: Math.max(5, Math.min(3600, Number(nextSettings.autoAgentTickSeconds || 20))),
+    };
+    setStorefrontSettings(normalized);
+    try {
+      await upsertFirestoreDocPreservingCreatedAt('storefront_settings', 'main', {
+        ...normalized,
+      });
+    } catch (err) {
+      console.warn('storefront_settings write warning:', err);
+    }
+    showToast('Saved global site settings, fee rules & agent configuration!');
+  };
+
+  // Admin CRUD: Optional Registration Perks (Add, Edit, Toggle, Delete)
+  const handleSaveRegistrationPerk = async (perk: RegistrationPerkConfig) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(perk.perkId || `perk_${Date.now()}`);
+    const normalized: RegistrationPerkConfig = {
+      perkId: cleanId,
+      title: (perk.title || 'Welcome Perk').trim().slice(0, 120),
+      badgeText: (perk.badgeText || '').trim().slice(0, 60),
+      description: (perk.description || '').trim().slice(0, 240),
+      perkType: perk.perkType || 'coupon_discount',
+      couponCode: (perk.couponCode || '').trim().toUpperCase().slice(0, 40),
+      discountType: perk.discountType === 'percent' ? 'percent' : 'flat',
+      discountValue: Math.max(0, Math.min(10000000, Math.round(Number(perk.discountValue || 0)))),
+      minSpend: Math.max(0, Math.min(100000000, Math.round(Number(perk.minSpend || 0)))),
+      maxCap: Math.max(0, Math.min(10000000, Math.round(Number(perk.maxCap || 0)))),
+      bonusCoins: Math.max(0, Math.min(1000000, Math.round(Number(perk.bonusCoins || 0)))),
+      enabled: Boolean(perk.enabled),
+      sortOrder: Math.max(0, Math.min(10000, Math.round(Number(perk.sortOrder ?? 10)))),
+    };
+    setRegistrationPerks((prev) => {
+      const exists = prev.some((p) => p.perkId === cleanId);
+      return (exists
+        ? prev.map((p) => (p.perkId === cleanId ? normalized : p))
+        : [...prev, normalized]
+      ).sort((a, b) => a.sortOrder - b.sortOrder);
+    });
+    try {
+      await upsertFirestoreDocPreservingCreatedAt('registration_perks', cleanId, {
+        ...normalized,
+      });
+    } catch (err) {
+      console.warn('registration_perks write warning:', err);
+    }
+    void pushAdminNotification({
+      type: 'promo_updated',
+      title: `Registration Perk Saved: ${normalized.title}`,
+      message: normalized.enabled
+        ? `Enabled for new registrations (${normalized.badgeText || normalized.perkType}).`
+        : 'Saved as paused/disabled.',
+      relatedId: cleanId,
+    });
+    showToast(`Saved registration perk "${normalized.title}"!`);
+  };
+
+  const handleDeleteRegistrationPerk = async (perkId: string) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(perkId);
+    const target = registrationPerks.find((p) => p.perkId === cleanId);
+    setRegistrationPerks((prev) => prev.filter((p) => p.perkId !== cleanId));
+    try {
+      await deleteDoc(doc(db, 'registration_perks', cleanId));
+    } catch (err) {
+      console.warn('registration_perks delete warning:', err);
+    }
+    showToast(`Deleted registration perk "${target?.title || cleanId}".`);
+  };
+
+  const handleSaveUserBalance = async (ledger: UserBalanceLedger) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanUid = sanitizeId(ledger.userId || currentUser?.uid || 'guest_shopper');
+    const normalized: UserBalanceLedger = {
+      userId: cleanUid,
+      email: (ledger.email || '').trim().slice(0, 160),
+      displayName: (ledger.displayName || 'BuyKit Shopper').trim().slice(0, 80),
+      coinsBalance: Math.max(0, Math.round(ledger.coinsBalance || 0)),
+      walletBalanceLkr: Math.max(0, Math.round(ledger.walletBalanceLkr || 0)),
+    };
+    setUserBalanceLedgers((prev) => {
+      const exists = prev.some((b) => b.userId === cleanUid);
+      return exists
+        ? prev.map((b) => (b.userId === cleanUid ? normalized : b))
+        : [normalized, ...prev];
+    });
+    if (cleanUid !== 'guest_shopper') {
+      try {
+        await upsertFirestoreDocPreservingCreatedAt('user_balances', cleanUid, {
+          ...normalized,
+        });
+      } catch (err) {
+        console.warn('user_balances write warning:', err);
+      }
+    }
+    showToast(
+      `Updated balance for ${normalized.displayName} (${normalized.coinsBalance} Coins · ${formatLKR(normalized.walletBalanceLkr)}).`
+    );
+  };
+
+  const handleSaveAgent = async (agent: AutonomousAgentConfig) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(agent.agentId || `agent_${Date.now()}`);
+    const normalized: AutonomousAgentConfig = {
+      ...agent,
+      agentId: cleanId,
+      name: agent.name.trim().slice(0, 100) || 'Custom Site Agent',
+      description: (agent.description || 'Autonomous monitor').trim().slice(0, 300),
+      intervalSeconds: Math.max(5, Math.min(86400, Number(agent.intervalSeconds || 20))),
+      lastSummary: (agent.lastSummary || 'Configured by Admin').slice(0, 300),
+    };
+    setAutonomousAgents((prev) => {
+      const exists = prev.some((a) => a.agentId === cleanId);
+      return exists ? prev.map((a) => (a.agentId === cleanId ? normalized : a)) : [...prev, normalized];
+    });
+    try {
+      await upsertFirestoreDocPreservingCreatedAt('autonomous_agents', cleanId, {
+        ...normalized,
+      });
+    } catch (err) {
+      console.warn('autonomous_agents write warning:', err);
+    }
+    showToast(`Saved autonomous agent "${normalized.name}"!`);
+  };
+
+  const handleDeleteAgent = async (agentId: string) => {
+    if (!isCurrentUserAdmin) return;
+    const cleanId = sanitizeId(agentId);
+    setAutonomousAgents((prev) => prev.filter((a) => a.agentId !== cleanId));
+    try {
+      await deleteDoc(doc(db, 'autonomous_agents', cleanId));
+    } catch {
+      // ignore
+    }
+    showToast('Removed autonomous agent.');
+  };
+
+  const handleRunAgentsNow = () => {
+    executeAgentPassRef.current(true);
+    showToast('All enabled autonomous agents executed a live sweep!');
+  };
+
+  const handleClearAgentLogs = () => {
+    setAgentExecutionLogs([]);
+    showToast('Cleared agent execution logs.');
   };
 
   // Admin Dashboard: Answer Customer Product Question (Admin-Only)
@@ -3420,7 +4926,7 @@ function StorefrontApp() {
           category: 'Chargers',
         },
       ],
-      couponCode: 'BUYKIT5000',
+      couponCode: 'MEGA2500',
       couponDiscount: 2900,
       deliveryFee: 0,
       deliveryMethodLabel: 'Free Islandwide Express Delivery',
@@ -3435,8 +4941,6 @@ function StorefrontApp() {
   };
 
   const handleSaveAddressToFirestore = async () => {
-    if (!currentUser) return;
-    const uid = currentUser.uid;
     const cleanPhone = phone.trim().slice(0, VALIDATION_LIMITS.MAX_PHONE);
     const cleanAddress = shippingAddress.trim().slice(0, VALIDATION_LIMITS.MAX_ADDRESS);
     const cleanPostal = postalCode.trim().slice(0, VALIDATION_LIMITS.MAX_POSTAL);
@@ -3446,17 +4950,41 @@ function StorefrontApp() {
       return;
     }
 
+    try {
+      window.localStorage.setItem(
+        'buykit_profile_contact_v1',
+        JSON.stringify({
+          fullName,
+          userEmail,
+          phone: cleanPhone,
+          secondaryPhone,
+          shippingAddress: cleanAddress,
+          cityDistrict,
+          postalCode: cleanPostal,
+          addressLabel,
+          selectedHubName,
+        })
+      );
+    } catch {
+      // ignore local storage errors
+    }
+
+    if (!currentUser) {
+      showToast('Saved your delivery address & contact details locally!');
+      return;
+    }
+    const uid = currentUser.uid;
     const privatePath = `users/${uid}/private/info`;
     try {
       const privateRef = doc(db, 'users', uid, 'private', 'info');
       const privSnap = await getDoc(privateRef);
-      const userEmail = (currentUser.email || 'shopper@buykit.lk').slice(
+      const emailToSave = (userEmail || currentUser.email || 'shopper@buykit.lk').slice(
         0,
         VALIDATION_LIMITS.MAX_EMAIL
       );
       if (privSnap.exists()) {
         await updateDoc(privateRef, {
-          email: userEmail,
+          email: emailToSave,
           phone: cleanPhone,
           shippingAddress: cleanAddress,
           postalCode: cleanPostal,
@@ -3465,7 +4993,7 @@ function StorefrontApp() {
       } else {
         await setDoc(privateRef, {
           userId: uid,
-          email: userEmail,
+          email: emailToSave,
           phone: cleanPhone,
           shippingAddress: cleanAddress,
           postalCode: cleanPostal,
@@ -3490,6 +5018,14 @@ function StorefrontApp() {
     LANGUAGES_LIST.find((l) => l.code === selectedLanguageCode) ||
     LANGUAGES_LIST[0];
   const t = getTranslations(selectedLanguageCode);
+
+  const activeEnabledCategories = useMemo(
+    () =>
+      [...storefrontCategories]
+        .filter((c) => c.enabled)
+        .sort((a, b) => a.sortOrder - b.sortOrder),
+    [storefrontCategories]
+  );
 
   const hasActivePriceFilter =
     pricePreset !== 'all' || minPriceInput.trim() !== '' || maxPriceInput.trim() !== '';
@@ -3594,20 +5130,21 @@ function StorefrontApp() {
             </div>
           </button>
 
-          {/* 6 Main Product Departments with Bundled Product Thumbnails + Corner Icon Badges */}
-          {DEPARTMENTS.map((dept) => {
-            const meta = DEPARTMENT_META[dept];
+          {/* Dynamic Admin-Managed Categories with Thumbnails + Corner Icon Badges */}
+          {activeEnabledCategories.map((cat) => {
+            const dept = cat.name;
+            const meta = getDepartmentMeta(dept, cat.imageUrl);
             const IconComponent = meta.icon;
             const deptProducts = catalog.filter((p) => p.category === dept);
             const deptCount = deptProducts.length;
             const representativeThumb = resolveAssetUrl(
-              meta.thumbnailUrl || deptProducts[0]?.imageUrl
+              cat.imageUrl || meta.thumbnailUrl || deptProducts[0]?.imageUrl
             );
             const isSelected = selectedCategory === dept;
 
             return (
               <button
-                key={dept}
+                key={cat.categoryId}
                 type="button"
                 onClick={() => setSelectedCategory(dept)}
                 className={`group flex min-w-[188px] shrink-0 snap-start items-center gap-3 rounded-xl border p-2 text-left transition-all ${
@@ -4057,6 +5594,16 @@ function StorefrontApp() {
         )}
       </AnimatePresence>
 
+      {/* Admin-Managed Storefront Announcement Bar (Hidden on Search & Checkout) */}
+      {activeBottomTab !== 'search' &&
+        activeBottomTab !== 'checkout' &&
+        storefrontSettings.announcementEnabled &&
+        storefrontSettings.announcementText.trim().length > 0 && (
+          <div className="border-b border-orange-600/20 bg-gradient-to-r from-[#F85606] via-[#ff6a1a] to-[#F85606] px-4 py-1.5 text-center text-[11px] font-bold text-white">
+            {storefrontSettings.announcementText}
+          </div>
+        )}
+
       {/* Top Navigation Bar with Official BuyKit Logo (Hidden on Search & Checkout Pages) */}
       {activeBottomTab !== 'search' && activeBottomTab !== 'checkout' && (
         <header className="sticky top-0 z-40 flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2.5 shadow-2xs sm:gap-5 sm:px-6 lg:px-10">
@@ -4072,10 +5619,23 @@ function StorefrontApp() {
           >
             <BuyKitLogoBadge size="md" />
             <div className="flex flex-col">
-              <span className="font-display text-lg font-extrabold tracking-tight text-slate-950 sm:text-2xl">
-                buy<span className="text-[#F85606]">kit</span>{' '}
-                <span className="text-xs font-semibold text-slate-500 sm:text-sm">with Pramu</span>
-              </span>
+              {storefrontSettings.brandName.trim().toLowerCase() === 'buykit with pramu' ? (
+                <span className="font-display text-lg font-extrabold tracking-tight text-slate-950 sm:text-2xl">
+                  buy<span className="text-[#F85606]">kit</span>{' '}
+                  <span className="text-xs font-semibold text-slate-600 sm:text-sm">
+                    with pramu
+                  </span>
+                </span>
+              ) : (
+                <span className="font-display text-lg font-extrabold tracking-tight text-slate-950 sm:text-xl">
+                  {storefrontSettings.brandName}{' '}
+                  {storefrontSettings.brandSubtitle && (
+                    <span className="text-xs font-semibold text-[#F85606] sm:text-sm">
+                      {storefrontSettings.brandSubtitle}
+                    </span>
+                  )}
+                </span>
+              )}
             </div>
           </a>
 
@@ -4171,7 +5731,13 @@ function StorefrontApp() {
             {currentUser ? (
               <button
                 type="button"
-                onClick={() => setActiveBottomTab('account')}
+                onClick={() => {
+                  if (activeBottomTab === 'account') {
+                    setAccountSubPageResetSignal((c) => c + 1);
+                  }
+                  setActiveBottomTab('account');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
                 className="hidden items-center gap-1.5 rounded-lg bg-[#F85606] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#d94800] whitespace-nowrap shrink-0 md:inline-flex"
               >
                 <UserIcon className="h-3.5 w-3.5" />
@@ -4744,16 +6310,18 @@ function StorefrontApp() {
                 >
                   All Categories ({rawSearchMatchedProducts.length})
                 </button>
-                {DEPARTMENTS.map((dept) => {
+                {activeEnabledCategories.map((cat) => {
+                  const dept = cat.name;
                   const deptCount = rawSearchMatchedProducts.filter(
                     (p) => p.category === dept
                   ).length;
                   if (effectiveSearchTerm && deptCount === 0 && selectedCategory !== dept) {
                     return null;
                   }
+                  const meta = getDepartmentMeta(dept, cat.imageUrl);
                   return (
                     <button
-                      key={dept}
+                      key={cat.categoryId}
                       type="button"
                       onClick={() => setSelectedCategory(dept)}
                       className={`rounded-lg border px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
@@ -4762,7 +6330,7 @@ function StorefrontApp() {
                           : 'border-slate-200 bg-white text-slate-700 hover:border-orange-300 hover:text-[#F85606]'
                       }`}
                     >
-                      {DEPARTMENT_META[dept].shortLabel} ({deptCount})
+                      {meta.shortLabel} ({deptCount})
                     </button>
                   );
                 })}
@@ -5101,31 +6669,38 @@ function StorefrontApp() {
                   </div>
                 </div>
 
-                {/* Compact New User Starter Voucher Strip */}
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-200 bg-[#FFF3EB] p-3">
-                  <div>
-                    <p className="text-xs font-extrabold text-[#F85606] uppercase">
-                      New User Exclusive · Up to 65% Off
-                    </p>
-                    <p className="text-[11px] text-slate-600">
-                      Save up to Rs. 41,000 across all {catalog.length}+ LKR deals
-                    </p>
+                {/* Optional Admin-Configured Registration Perk Strip (Hidden when Admin removes all perks) */}
+                {enabledRegistrationPerks.length > 0 && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-200 bg-[#FFF3EB] p-3">
+                    <div>
+                      <p className="text-xs font-extrabold text-[#F85606] uppercase">
+                        {enabledRegistrationPerks[0].badgeText || 'Welcome Perk'} ·{' '}
+                        {enabledRegistrationPerks[0].title}
+                      </p>
+                      <p className="text-[11px] text-slate-600">
+                        {enabledRegistrationPerks[0].description ||
+                          `Available across ${catalog.length}+ LKR deals`}
+                        {enabledRegistrationPerks[0].couponCode
+                          ? ` · Code: ${enabledRegistrationPerks[0].couponCode}`
+                          : ''}
+                      </p>
+                    </div>
+                    {newUserDealClaimed ? (
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>Perk Active</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleClaimNewUserVoucher}
+                        className="rounded-lg bg-[#F85606] px-3.5 py-1.5 text-xs font-bold text-white transition-colors hover:bg-[#d94800]"
+                      >
+                        {currentUser ? 'Claim Perk' : 'Register to Claim'}
+                      </button>
+                    )}
                   </div>
-                  {newUserDealClaimed ? (
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      <span>Pass Active</span>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleClaimNewUserVoucher}
-                      className="rounded-lg bg-[#F85606] px-3.5 py-1.5 text-xs font-bold text-white transition-colors hover:bg-[#d94800]"
-                    >
-                      {currentUser ? 'Claim Pass' : 'Login to Claim'}
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
             </section>
 
@@ -5302,7 +6877,8 @@ function StorefrontApp() {
               <div className="mb-4 flex flex-col justify-between gap-4 border-b border-slate-200 pb-3 lg:flex-row lg:items-end">
                 <div>
                   <h2 className="font-display text-2xl font-bold text-slate-950">
-                    Just For You · All {filteredProducts.length} Products & Deals
+                    {storefrontSettings.heroSectionTitle || 'Just For You'} · All{' '}
+                    {filteredProducts.length} Products & Deals
                   </h2>
                   <p className="mt-0.5 text-xs text-slate-600">
                     Every product includes full specifications, Details view, Add to Cart, and instant Buy Now in Sri Lankan Rupees (LKR).
@@ -5416,23 +6992,31 @@ function StorefrontApp() {
                         BuyKit with Pramu · Official Mall
                       </span>
                       <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">
-                        Exclusive New User Zone & Choice Bundles
+                        BuyKit Choice Bundles &amp; Verified Flash Deals
                       </h1>
                     </div>
                   </div>
                   <p className="max-w-xl text-sm leading-relaxed text-orange-50">
-                    Claim your New User Starter Pass to unlock up to 65% off across all {catalog.length}+ flagship products in LKR and compare top deals side by side.
+                    {enabledRegistrationPerks.length > 0
+                      ? `${enabledRegistrationPerks[0].title}${
+                          enabledRegistrationPerks[0].description
+                            ? ` — ${enabledRegistrationPerks[0].description}`
+                            : ''
+                        } Browse ${catalog.length}+ verified LKR products and compare deals side by side.`
+                      : `Explore ${catalog.length}+ flagship products in Sri Lankan Rupees (LKR), direct Choice bundles, and compare top deals side by side.`}
                   </p>
                   <div className="flex flex-wrap gap-3 pt-2">
-                    <button
-                      type="button"
-                      onClick={handleClaimNewUserVoucher}
-                      className="rounded-xl bg-[#F85606] px-5 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-[#d94800] whitespace-nowrap shrink-0"
-                    >
-                      {newUserDealClaimed
-                        ? 'Starter Pass Active (Up to 65% Off)'
-                        : 'Activate New User Starter Pass'}
-                    </button>
+                    {enabledRegistrationPerks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClaimNewUserVoucher}
+                        className="rounded-xl bg-[#F85606] px-5 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-[#d94800] whitespace-nowrap shrink-0"
+                      >
+                        {newUserDealClaimed
+                          ? `${enabledRegistrationPerks[0].title} Active`
+                          : `Claim ${enabledRegistrationPerks[0].title}`}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setIsCompareModalOpen(true)}
@@ -5449,16 +7033,21 @@ function StorefrontApp() {
                     BuyKit Super Guarantee
                   </p>
                   <div className="mt-3 space-y-2.5 text-xs text-white">
-                    <div className="flex items-center justify-between border-b border-white/15 pb-2">
-                      <span>New User Starter Discount</span>
-                      <span className="font-mono font-bold">Up to Rs. 41,000 Off</span>
-                    </div>
+                    {enabledRegistrationPerks.length > 0 && (
+                      <div className="flex items-center justify-between border-b border-white/15 pb-2">
+                        <span>Registration Welcome Perk</span>
+                        <span className="font-mono font-bold">
+                          {enabledRegistrationPerks[0].badgeText ||
+                            enabledRegistrationPerks[0].title}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between border-b border-white/15 pb-2">
                       <span>Islandwide Cash on Delivery</span>
                       <span className="font-mono font-bold">Supported (LKR)</span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span>Cart & Buy Now Protection</span>
+                      <span>Cart &amp; Buy Now Protection</span>
                       <span className="font-mono font-bold">Verified Accounts Only</span>
                     </div>
                   </div>
@@ -5522,6 +7111,8 @@ function StorefrontApp() {
           <DarazAliCartView
             items={userCartItems}
             selectedItemIds={selectedCartItemIds}
+            cartHelperText={storefrontSettings.cartHelperText}
+            freeShippingThresholdLkr={storefrontSettings.freeShippingThresholdLkr}
             onToggleSelectItem={handleToggleSelectCartItem}
             onToggleSelectAll={handleToggleSelectAllCartItems}
             onUpdateItemQuantity={handleUpdateCartQuantity}
@@ -5550,9 +7141,10 @@ function StorefrontApp() {
         )}
 
         {/* =========================================================
-            SEPARATE 2-STEP CHECKOUT & PAYMENT PAGE
-            (Step 1: Address, Applied Coupons & Payment Method ONLY;
-             Step 2: Locked Read-Only Products, Coupon, Address, Payment & Auto-Scrolled Summary)
+            SEPARATE 3-STEP CHECKOUT & PAYMENT PAGE
+            (Step 1: Address, Delivery & Coupons;
+             Step 2: Payment Methods & Coins/Wallet;
+             Step 3: Review & Sticky Bottom Place Order)
            ========================================================= */}
         {activeBottomTab === 'checkout' && (
           <DarazAliCheckoutView
@@ -5572,7 +7164,14 @@ function StorefrontApp() {
             selectedCountryCode={selectedCountryCode}
             selectedLanguageCode={selectedLanguageCode}
             savedCards={savedCards}
-            availableCoupons={storeCoupons}
+            availableCoupons={effectiveCheckoutCoupons}
+            deliveryMethods={deliveryMethods}
+            paymentMethods={paymentMethods}
+            pickupHubs={pickupHubs}
+            storefrontSettings={storefrontSettings}
+            userCoinsBalance={currentUserBalance.coinsBalance}
+            userWalletBalanceLkr={currentUserBalance.walletBalanceLkr}
+            onSelectHubName={setSelectedHubName}
             paymentMethod={paymentMethod}
             checkoutSubmitting={checkoutSubmitting}
             onSelectPaymentMethod={setPaymentMethod}
@@ -5623,13 +7222,29 @@ function StorefrontApp() {
                 ? allQuestions.filter((q) => q.userId === currentUser.uid)
                 : []
             }
+            allAnswers={allAnswers}
+            availableCoupons={effectiveCheckoutCoupons}
+            registrationPerks={registrationPerks}
+            pickupHubs={pickupHubs}
+            comparedProducts={comparedProducts}
+            fullName={fullName}
+            userEmail={userEmail}
             phone={phone}
+            secondaryPhone={secondaryPhone}
             shippingAddress={shippingAddress}
+            cityDistrict={cityDistrict}
             postalCode={postalCode}
+            addressLabel={addressLabel}
             selectedHubName={selectedHubName}
+            onSelectHubName={setSelectedHubName}
+            onUpdateFullName={setFullName}
+            onUpdateEmail={setUserEmail}
             onUpdatePhone={setPhone}
+            onUpdateSecondaryPhone={setSecondaryPhone}
             onUpdateShippingAddress={setShippingAddress}
+            onUpdateCityDistrict={setCityDistrict}
             onUpdatePostalCode={setPostalCode}
+            onUpdateAddressLabel={setAddressLabel}
             onSaveAddressToFirestore={handleSaveAddressToFirestore}
             onOpenAuthModal={() => {
               setPendingCartProduct(null);
@@ -5657,10 +7272,102 @@ function StorefrontApp() {
             }}
             onOpenPickupMap={() => {}}
             onOpenCompareModal={() => setIsCompareModalOpen(true)}
+            onAddToCompare={handleAddToCompare}
+            onRemoveFromCompare={handleRemoveFromCompare}
+            onClearCompare={handleClearCompare}
             selectedCountryCode={selectedCountryCode}
             selectedLanguageCode={selectedLanguageCode}
+            onUpdateCountryCode={(code) => {
+              setSelectedCountryCode(code);
+              try {
+                localStorage.setItem('buykit_country_code', code);
+              } catch {
+                // ignore storage errors
+              }
+              const found = COUNTRIES_WITH_FLAGS.find((c) => c.code === code);
+              if (found) {
+                showToast(
+                  `Shipping country updated to ${found.name} (${found.shippingZone}).`
+                );
+              }
+            }}
+            onUpdateLanguageCode={(langCode) => {
+              setSelectedLanguageCode(langCode);
+              try {
+                localStorage.setItem('buykit_language_code', langCode);
+              } catch {
+                // ignore storage errors
+              }
+              const found = LANGUAGES_LIST.find((l) => l.code === langCode);
+              if (found) {
+                showToast(`Display language set to ${found.nativeLabel} (${found.label}).`);
+              }
+            }}
             savedCardsCount={savedCards.length}
+            savedCards={savedCards}
+            onAddCard={(newCard) => {
+              setSavedCards((prev) => [
+                newCard,
+                ...prev.map((c) => (newCard.isDefault ? { ...c, isDefault: false } : c)),
+              ]);
+              showToast(
+                `Added ${newCard.brand} ${newCard.cardType} Card (•••• ${newCard.last4}) to your BuyKit Wallet!`
+              );
+            }}
+            onRemoveCard={(cardId) => {
+              setSavedCards((prev) => prev.filter((c) => c.id !== cardId));
+              showToast('Removed card from your BuyKit Payment Wallet.');
+            }}
+            onSetDefaultCard={(cardId) => {
+              setSavedCards((prev) =>
+                prev.map((c) => ({ ...c, isDefault: c.id === cardId }))
+              );
+              showToast('Updated your default checkout Credit/Debit card.');
+            }}
             onOpenSettingsModal={(tab) => openAccountSettings(tab || 'profile')}
+            onOpenNotificationCenter={() => setIsNotificationCenterOpen(true)}
+            onReviewSubmitted={({ productId, productTitle, rating, comment }) => {
+              void pushAdminNotification({
+                type: 'review_added',
+                title: `New ${rating}★ Review on ${productTitle}`,
+                message: `"${comment.slice(0, 160)}"`,
+                relatedId: productId,
+              });
+              if (currentUser) {
+                void pushUserNotification({
+                  targetUserId: currentUser.uid,
+                  category: 'activity',
+                  eventType: 'review_posted',
+                  title: `Thank you for your ${rating}★ review!`,
+                  message: `Your review on "${productTitle}" is now published on BuyKit with Pramu.`,
+                  actionType: 'open_product',
+                  relatedId: productId,
+                });
+              }
+            }}
+            onRequestOrderReturn={({ order, reason, notes }) => {
+              void pushAdminNotification({
+                type: 'system',
+                title: `Return Request · Order #${order.orderNumber}`,
+                message: `${reason}${notes ? ` — ${notes}` : ''}`,
+                relatedId: order.id,
+              });
+              if (currentUser) {
+                void pushUserNotification({
+                  targetUserId: currentUser.uid,
+                  category: 'orders',
+                  eventType: 'order_cancelled',
+                  title: `Return Requested for #${order.orderNumber}`,
+                  message: `Reason: ${reason}. BuyKit support will review your 7-day return request.`,
+                  actionType: 'open_order',
+                  relatedId: order.id,
+                  trackingNumber: resolveOrderTrackingNumber(order),
+                });
+              }
+              showToast(`Submitted 7-day return request for Order #${order.orderNumber}.`);
+            }}
+            onShowToast={showToast}
+            resetSubPageSignal={accountSubPageResetSignal}
             isAdmin={isCurrentUserAdmin}
             unreadAdminNotificationCount={unreadAdminNotificationCount}
             onOpenAdminStudio={
@@ -5672,6 +7379,8 @@ function StorefrontApp() {
                   }
                 : undefined
             }
+            userCoinsBalance={currentUserBalance.coinsBalance}
+            userWalletBalanceLkr={currentUserBalance.walletBalanceLkr}
             logoBadge={<BuyKitLogoBadge size="md" />}
           />
         )}
@@ -5681,11 +7390,21 @@ function StorefrontApp() {
       {activeBottomTab !== 'checkout' && (
         <footer className="border-t border-slate-200 bg-white px-6 py-8 text-xs text-slate-500 lg:px-10">
           <div className="mx-auto flex max-w-[1540px] flex-col items-center justify-between gap-4 sm:flex-row">
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2.5">
               <BuyKitLogoBadge size="sm" />
-              <p className="font-semibold text-slate-900">
-                BuyKit with Pramu — Sri Lanka Online Marketplace (LKR)
-              </p>
+              <div>
+                <p className="font-semibold text-slate-900">
+                  {storefrontSettings.footerCopyrightText ||
+                    'BuyKit with Pramu — Sri Lanka Online Marketplace (LKR)'}
+                </p>
+                {(storefrontSettings.supportPhone || storefrontSettings.supportEmail) && (
+                  <p className="text-[11px] text-slate-500">
+                    {[storefrontSettings.supportPhone, storefrontSettings.supportEmail]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-4">
               <button
@@ -5820,6 +7539,9 @@ function StorefrontApp() {
           <button
             type="button"
             onClick={() => {
+              if (activeBottomTab === 'account') {
+                setAccountSubPageResetSignal((c) => c + 1);
+              }
               setActiveBottomTab('account');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
@@ -6666,27 +8388,103 @@ function StorefrontApp() {
           pendingCartProduct?.title || pendingWishlistProduct?.title || null
         }
         logoBadge={<BuyKitLogoBadge size="lg" />}
-        onSuccess={(loggedInUser, extras) => {
+        registrationPerks={registrationPerks}
+        onSuccess={async (loggedInUser, extras) => {
           if (extras?.fullName) {
             setFullName(extras.fullName);
           }
           if (extras?.phone) {
             setPhone(extras.phone);
           }
-          if (extras?.voucherClaimed) {
+          const resolvedDisplayName =
+            extras?.fullName || loggedInUser.displayName || 'BuyKit Shopper';
+          const resolvedEmail = loggedInUser.email || userEmail || 'shopper@buykit.lk';
+
+          if (extras?.voucherClaimed && enabledRegistrationPerks.length > 0) {
             setNewUserDealClaimed(true);
+            const primaryPerk = enabledRegistrationPerks[0];
+            const bonusCoinsTotal = enabledRegistrationPerks.reduce(
+              (sum, perk) =>
+                sum +
+                (perk.perkType === 'starter_coins' || Number(perk.bonusCoins || 0) > 0
+                  ? Math.max(0, Math.round(Number(perk.bonusCoins || 0)))
+                  : 0),
+              0
+            );
+
+            if (bonusCoinsTotal > 0) {
+              const existingBal =
+                userBalanceLedgers.find((b) => b.userId === loggedInUser.uid)?.coinsBalance ??
+                DEFAULT_STARTER_COINS;
+              const nextCoins = existingBal + bonusCoinsTotal;
+              setUserBalanceLedgers((prev) => {
+                const exists = prev.some((b) => b.userId === loggedInUser.uid);
+                return exists
+                  ? prev.map((b) =>
+                      b.userId === loggedInUser.uid
+                        ? { ...b, coinsBalance: nextCoins }
+                        : b
+                    )
+                  : [
+                      {
+                        userId: loggedInUser.uid,
+                        email: resolvedEmail,
+                        displayName: resolvedDisplayName,
+                        coinsBalance: nextCoins,
+                        walletBalanceLkr: 0,
+                      },
+                      ...prev,
+                    ];
+              });
+
+              try {
+                const balRef = doc(db, 'user_balances', loggedInUser.uid);
+                const balSnap = await getDoc(balRef);
+                if (balSnap.exists()) {
+                  const existing = balSnap.data();
+                  const curCoins = Number(existing.coinsBalance ?? DEFAULT_STARTER_COINS);
+                  const curWallet = Number(existing.walletBalanceLkr ?? 0);
+                  const ruleSafeCoins = Math.min(curCoins + bonusCoinsTotal, curCoins + 5000);
+                  await updateDoc(balRef, {
+                    email: resolvedEmail.slice(0, 160),
+                    displayName: resolvedDisplayName.slice(0, 80),
+                    coinsBalance: Math.max(0, Math.round(ruleSafeCoins)),
+                    walletBalanceLkr: Math.max(0, Math.round(curWallet)),
+                    updatedAt: serverTimestamp(),
+                  });
+                } else {
+                  const ruleSafeInitCoins = Math.min(2000, DEFAULT_STARTER_COINS + bonusCoinsTotal);
+                  await setDoc(balRef, {
+                    userId: loggedInUser.uid,
+                    email: resolvedEmail.slice(0, 160),
+                    displayName: resolvedDisplayName.slice(0, 80),
+                    coinsBalance: ruleSafeInitCoins,
+                    walletBalanceLkr: 0,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+              } catch (balErr) {
+                console.warn('Registration bonus coins write warning:', balErr);
+              }
+            }
+
             void pushUserNotification({
               targetUserId: loggedInUser.uid,
               category: 'promos',
               eventType: 'voucher_claimed',
-              title: 'Rs. 5,000 Welcome Starter Voucher Unlocked!',
+              title: `Welcome Perk Unlocked: ${primaryPerk.title}`,
               message:
-                'Welcome to BuyKit with Pramu! Your New User Starter Pass discounts are now active.',
+                primaryPerk.description ||
+                `Welcome to BuyKit with Pramu!${
+                  primaryPerk.couponCode ? ` Use code ${primaryPerk.couponCode} at checkout.` : ''
+                }`,
               actionType: 'open_deals',
-              relatedId: 'new_user_voucher',
+              relatedId: primaryPerk.perkId || 'registration_perk',
               user: loggedInUser,
             });
           }
+
           if (pendingCartProduct) {
             const toAdd = pendingCartProduct;
             const qty = pendingQty;
@@ -6698,11 +8496,17 @@ function StorefrontApp() {
             const toWish = pendingWishlistProduct;
             setPendingWishlistProduct(null);
             handleToggleWishlist(toWish, undefined, loggedInUser);
+          } else if (extras?.mode === 'register') {
+            if (enabledRegistrationPerks.length > 0 && extras?.voucherClaimed) {
+              showToast(
+                `Welcome to BuyKit with Pramu, ${resolvedDisplayName}! ${enabledRegistrationPerks[0].title} unlocked.`
+              );
+            } else {
+              showToast(`Welcome to BuyKit with Pramu, ${resolvedDisplayName}! Your account is ready.`);
+            }
           } else {
             showToast(
-              extras?.mode === 'register'
-                ? `Welcome to BuyKit with Pramu, ${extras.fullName || loggedInUser.displayName || 'Shopper'}! Rs. 5,000 Starter Voucher unlocked.`
-                : `Welcome back to BuyKit with Pramu, ${loggedInUser.displayName || 'Shopper'}!`
+              `Welcome back to BuyKit with Pramu, ${loggedInUser.displayName || 'Shopper'}!`
             );
           }
         }}
@@ -6894,7 +8698,7 @@ function StorefrontApp() {
         }}
       />
 
-      {/* STRICTLY ADMIN-ONLY 6-TAB ADMIN PANEL DASHBOARD */}
+      {/* STRICTLY ADMIN-ONLY 9-TAB FULL SITE CONTROL ADMIN PANEL DASHBOARD */}
       <AdminDashboardModal
         isOpen={isAdminStudioOpen && isCurrentUserAdmin}
         isAdmin={isCurrentUserAdmin}
@@ -6933,6 +8737,7 @@ function StorefrontApp() {
               ...prev,
             ]);
           }
+          void syncCatalogProductToFirestore(newProd, false);
           showToast(`Added "${newProd.title}" to BuyKit Catalog!`);
         }}
         onUpdateProduct={(updatedProd, enriched) => {
@@ -6948,6 +8753,7 @@ function StorefrontApp() {
           setSelectedProduct((curr) =>
             curr && curr.id === updatedProd.id ? updatedProd : curr
           );
+          void syncCatalogProductToFirestore(updatedProd, false);
           showToast(`Updated "${updatedProd.title}" successfully!`);
         }}
         onDeleteProduct={(productId) => {
@@ -6956,9 +8762,34 @@ function StorefrontApp() {
           setCreativeSales((prev) => prev.filter((s) => s.productId !== productId));
           setPromoPosters((prev) => prev.filter((p) => p.productId !== productId));
           setSelectedProduct((curr) => (curr && curr.id === productId ? null : curr));
+          if (target) {
+            void syncCatalogProductToFirestore(target, true);
+          }
           showToast(`Deleted "${target?.title || 'Product'}" from catalog.`);
         }}
         onToggleProductStock={(productId) => handleToggleProductStock(productId)}
+        categories={storefrontCategories}
+        onSaveCategory={handleSaveCategory}
+        onDeleteCategory={handleDeleteCategory}
+        deliveryMethods={deliveryMethods}
+        onSaveDeliveryMethod={handleSaveDeliveryMethod}
+        onDeleteDeliveryMethod={handleDeleteDeliveryMethod}
+        paymentMethods={paymentMethods}
+        onSavePaymentMethod={handleSavePaymentMethod}
+        onDeletePaymentMethod={handleDeletePaymentMethod}
+        pickupHubs={pickupHubs}
+        onSavePickupHub={handleSavePickupHub}
+        onDeletePickupHub={handleDeletePickupHub}
+        storefrontSettings={storefrontSettings}
+        onSaveStorefrontSettings={handleSaveStorefrontSettings}
+        userBalances={userBalanceLedgers}
+        onSaveUserBalance={handleSaveUserBalance}
+        autonomousAgents={autonomousAgents}
+        agentExecutionLogs={agentExecutionLogs}
+        onSaveAgent={handleSaveAgent}
+        onDeleteAgent={handleDeleteAgent}
+        onRunAgentsNow={handleRunAgentsNow}
+        onClearAgentLogs={handleClearAgentLogs}
         creativeSales={creativeSales}
         countdownSeconds={countdownSeconds}
         onPublishSaleCampaign={(
@@ -6972,20 +8803,21 @@ function StorefrontApp() {
             saleSpotlight,
             ...prev.filter((s) => s.productId !== saleSpotlight.productId),
           ]);
-          setCatalog((prev) =>
-            prev.map((p) =>
-              p.id === saleSpotlight.productId
-                ? {
-                    ...p,
-                    price: updatedPrice,
-                    originalPrice: updatedOriginalPrice,
-                    dealLabel: updatedDealLabel,
-                    dealType: updatedDealTier,
-                    tagline: saleSpotlight.creativeTagline,
-                  }
-                : p
-            )
-          );
+          const targetProd = catalog.find((p) => p.id === saleSpotlight.productId);
+          if (targetProd) {
+            const updatedProd: MarketplaceProduct = {
+              ...targetProd,
+              price: updatedPrice,
+              originalPrice: updatedOriginalPrice,
+              dealLabel: updatedDealLabel,
+              dealType: updatedDealTier,
+              tagline: saleSpotlight.creativeTagline,
+            };
+            setCatalog((prev) =>
+              prev.map((p) => (p.id === saleSpotlight.productId ? updatedProd : p))
+            );
+            void syncCatalogProductToFirestore(updatedProd, false);
+          }
           void pushAdminNotification({
             type: 'sale_started',
             title: `Sale Started: ${saleSpotlight.saleBannerTitle}`,
@@ -7037,6 +8869,19 @@ function StorefrontApp() {
               ? prev.map((c) => (c.id === coupon.id ? coupon : c))
               : [coupon, ...prev];
           });
+          const cleanCouponId = sanitizeId(coupon.id);
+          void upsertFirestoreDocPreservingCreatedAt('store_coupons', cleanCouponId, {
+            couponId: cleanCouponId,
+            code: (coupon.code || 'COUPON').trim().slice(0, 40),
+            title: (coupon.title || 'Store Coupon').trim().slice(0, 120),
+            subtitle: (coupon.subtitle || '').trim().slice(0, 200),
+            type: coupon.type,
+            value: Math.max(0, Number(coupon.value || 0)),
+            maxCap: Math.max(0, Number(coupon.maxCap || 0)),
+            minSpend: Math.max(0, Number(coupon.minSpend || 0)),
+            badgeText: (coupon.badgeText || '').trim().slice(0, 60),
+            enabled: true,
+          }).catch((err) => console.warn('store_coupons write warning:', err));
           void pushAdminNotification({
             type: 'promo_updated',
             title: `Coupon Saved: ${coupon.code}`,
@@ -7048,8 +8893,12 @@ function StorefrontApp() {
         onDeleteCoupon={(couponId) => {
           const target = storeCoupons.find((c) => c.id === couponId);
           setStoreCoupons((prev) => prev.filter((c) => c.id !== couponId));
+          void deleteDoc(doc(db, 'store_coupons', sanitizeId(couponId))).catch(() => {});
           showToast(`Deleted coupon "${target?.code || ''}".`);
         }}
+        registrationPerks={registrationPerks}
+        onSaveRegistrationPerk={handleSaveRegistrationPerk}
+        onDeleteRegistrationPerk={handleDeleteRegistrationPerk}
         promoPosters={promoPosters}
         adminBanners={adminBanners}
         onPublishPromoPoster={(poster) => {
@@ -7137,6 +8986,10 @@ function StorefrontApp() {
         onDeleteNotification={handleDeleteNotification}
         adminOrders={combinedAdminOrders}
         onUpdateAdminOrderStatus={handleUpdateAdminOrderStatus}
+        onEditAdminOrder={handleEditAdminOrder}
+        onDeleteAdminOrder={handleDeleteAdminOrder}
+        allReviews={allReviews}
+        onDeleteCustomerReview={handleDeleteCustomerReview}
         allQuestions={allQuestions}
         allAnswers={allAnswers}
         onAdminAnswerQuestion={handleAdminAnswerQuestion}

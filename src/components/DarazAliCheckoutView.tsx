@@ -20,6 +20,7 @@ import {
   X,
   ArrowLeft,
   Store,
+  Landmark,
 } from 'lucide-react';
 import { DealTier, formatLKR } from '../data/catalog';
 import { resolveAssetUrl } from '../utils/assetResolver';
@@ -34,6 +35,18 @@ import {
   PayHerePaymentIntentResponse,
 } from '../utils/payhereCheckout';
 import { LankaQrPaymentPanel } from './LankaQrPaymentPanel';
+import {
+  DEFAULT_DELIVERY_METHODS,
+  DEFAULT_PAYMENT_METHODS,
+  DEFAULT_PICKUP_HUBS,
+  DEFAULT_STARTER_COINS,
+  DEFAULT_STOREFRONT_SETTINGS,
+  DeliveryMethodConfig,
+  PaymentMethodConfig,
+  PickupHubConfig,
+  StorefrontSettingsConfig,
+} from '../types/storefrontConfig';
+import { calculateCheckoutPricing } from '../utils/pricingEngine';
 
 export interface CheckoutLineItem {
   id: string;
@@ -61,17 +74,6 @@ export interface CouponOption {
 }
 
 export const AVAILABLE_CHECKOUT_COUPONS: CouponOption[] = [
-  {
-    id: 'coupon_buykit5000',
-    code: 'BUYKIT5000',
-    title: 'New User & Choice Welcome Voucher',
-    subtitle: '12% OFF your order (Up to Rs. 5,000 max discount)',
-    type: 'percent',
-    value: 12,
-    maxCap: 5000,
-    minSpend: 0,
-    badgeText: '12% OFF · Max Rs. 5,000',
-  },
   {
     id: 'coupon_mega2500',
     code: 'MEGA2500',
@@ -118,12 +120,8 @@ export const AVAILABLE_CHECKOUT_COUPONS: CouponOption[] = [
   },
 ];
 
-export type DeliveryMethodKey = 'standard' | 'express' | 'pickup_hub';
-export type CheckoutPaymentMethodKey =
-  | 'card_express'
-  | 'cod'
-  | 'koko_installments'
-  | 'lanka_qr';
+export type DeliveryMethodKey = string;
+export type CheckoutPaymentMethodKey = string;
 export type CheckoutStepKey = 'delivery' | 'payment' | 'review';
 
 interface DarazAliCheckoutViewProps {
@@ -142,9 +140,16 @@ interface DarazAliCheckoutViewProps {
   selectedLanguageCode?: string;
   savedCards: SavedPaymentCard[];
   availableCoupons?: CouponOption[];
-  paymentMethod: 'cod' | 'card_express';
+  deliveryMethods?: DeliveryMethodConfig[];
+  paymentMethods?: PaymentMethodConfig[];
+  pickupHubs?: PickupHubConfig[];
+  storefrontSettings?: StorefrontSettingsConfig;
+  userCoinsBalance?: number;
+  userWalletBalanceLkr?: number;
+  onSelectHubName?: (hubName: string) => void;
+  paymentMethod: string;
   checkoutSubmitting: boolean;
-  onSelectPaymentMethod: (method: 'cod' | 'card_express') => void;
+  onSelectPaymentMethod: (method: string) => void;
   onUpdateItemQuantity: (item: CheckoutLineItem, delta: number) => void;
   onRemoveItem: (itemId: string) => void;
   onOpenSettingsTab: (tab: SettingsTabKey) => void;
@@ -157,7 +162,14 @@ interface DarazAliCheckoutViewProps {
     couponDiscount: number;
     deliveryFee: number;
     deliveryMethodLabel: string;
+    paymentMethodCode?: string;
     paymentMethodLabel: string;
+    coinsRedeemedCount?: number;
+    coinsDiscountAmount?: number;
+    walletCreditApplied?: number;
+    estimatedCoinsEarned?: number;
+    platformFeeAmount?: number;
+    taxAmount?: number;
     suppressAutoRedirect?: boolean;
   }) => Promise<void>;
   onBackToCart?: () => void;
@@ -176,6 +188,9 @@ interface OrderPlacedConfirmationDetails {
   couponDiscount: number;
   deliveryFee: number;
   platformFee: number;
+  taxAmount: number;
+  walletCreditApplied: number;
+  paymentAdjustmentSigned: number;
   deliveryMethodLabel: string;
   paymentMethodLabel: string;
   recipientName: string;
@@ -218,6 +233,13 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
   selectedCountryCode,
   savedCards,
   availableCoupons = AVAILABLE_CHECKOUT_COUPONS,
+  deliveryMethods = DEFAULT_DELIVERY_METHODS,
+  paymentMethods = DEFAULT_PAYMENT_METHODS,
+  pickupHubs = DEFAULT_PICKUP_HUBS,
+  storefrontSettings = DEFAULT_STOREFRONT_SETTINGS,
+  userCoinsBalance = DEFAULT_STARTER_COINS,
+  userWalletBalanceLkr = 0,
+  onSelectHubName,
   checkoutSubmitting,
   onSelectPaymentMethod,
   onUpdateItemQuantity,
@@ -236,19 +258,42 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
       ? availableCoupons
       : AVAILABLE_CHECKOUT_COUPONS;
 
+  const activeDeliveryMethods = useMemo(() => {
+    const enabled = deliveryMethods
+      .filter((d) => d.enabled)
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+    return enabled.length > 0 ? enabled : DEFAULT_DELIVERY_METHODS;
+  }, [deliveryMethods]);
+
+  const activePaymentMethods = useMemo(() => {
+    const enabled = paymentMethods
+      .filter((p) => p.enabled)
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+    return enabled.length > 0 ? enabled : DEFAULT_PAYMENT_METHODS;
+  }, [paymentMethods]);
+
+  const activePickupHubs = useMemo(() => {
+    const enabled = pickupHubs.filter((h) => h.enabled);
+    return enabled.length > 0 ? enabled : DEFAULT_PICKUP_HUBS;
+  }, [pickupHubs]);
+
   const paymentSectionRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   // 3-Page Checkout Flow: Page 1 ('delivery') -> Page 2 ('payment') -> Page 3 ('review')
   const [checkoutStep, setCheckoutStep] = useState<CheckoutStepKey>('delivery');
-  const [selectedCouponId, setSelectedCouponId] = useState<string>('coupon_buykit5000');
+  const [selectedCouponId, setSelectedCouponId] = useState<string>(
+    effectiveCoupons[0]?.id || 'coupon_none'
+  );
   const [isCouponPickerOpen, setIsCouponPickerOpen] = useState<boolean>(false);
   const [customCouponInput, setCustomCouponInput] = useState<string>('');
   const [freeShippingVoucherApplied, setFreeShippingVoucherApplied] = useState<boolean>(true);
-  const [redeemBuyKitCoins, setRedeemBuyKitCoins] = useState<boolean>(true);
-  const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethodKey>('standard');
-  const [selectedPaymentOption, setSelectedPaymentOption] =
-    useState<CheckoutPaymentMethodKey | null>(null);
+  const [redeemBuyKitCoins, setRedeemBuyKitCoins] = useState<boolean>(userCoinsBalance > 0);
+  const [applyWalletBalance, setApplyWalletBalance] = useState<boolean>(userWalletBalanceLkr > 0);
+  const [selectedDeliveryMethodId, setSelectedDeliveryMethodId] = useState<string>(
+    () => activeDeliveryMethods[0]?.methodId || 'del_standard'
+  );
+  const [selectedPaymentMethodId, setSelectedPaymentMethodId] = useState<string | null>(null);
   const [paymentSelectionWarning, setPaymentSelectionWarning] = useState<boolean>(false);
   const [selectedCardId, setSelectedCardId] = useState<string>(
     savedCards.find((c) => c.isDefault)?.id || savedCards[0]?.id || ''
@@ -264,13 +309,31 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
   const [orderPlacedModalData, setOrderPlacedModalData] =
     useState<OrderPlacedConfirmationDetails | null>(null);
 
+  // Keep selected delivery & payment IDs valid if Admin edits/removes methods
+  useEffect(() => {
+    if (!activeDeliveryMethods.some((d) => d.methodId === selectedDeliveryMethodId)) {
+      setSelectedDeliveryMethodId(activeDeliveryMethods[0]?.methodId || '');
+    }
+  }, [activeDeliveryMethods, selectedDeliveryMethodId]);
+
+  useEffect(() => {
+    if (
+      selectedPaymentMethodId &&
+      !activePaymentMethods.some((p) => p.methodId === selectedPaymentMethodId && !p.comingSoon)
+    ) {
+      setSelectedPaymentMethodId(null);
+    }
+  }, [activePaymentMethods, selectedPaymentMethodId]);
+
   // Reset to Page 1 with clean payment state whenever a new Checkout session starts
   useEffect(() => {
     setCheckoutStep('delivery');
-    setSelectedPaymentOption(null);
+    setSelectedPaymentMethodId(null);
     setPaymentSelectionWarning(false);
     setIsCouponPickerOpen(false);
     setGatewayError('');
+    setRedeemBuyKitCoins(userCoinsBalance > 0);
+    setApplyWalletBalance(userWalletBalanceLkr > 0);
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
@@ -308,8 +371,23 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
     }
   };
 
+  const currentCountry =
+    COUNTRIES_WITH_FLAGS.find((c) => c.code === selectedCountryCode) ||
+    COUNTRIES_WITH_FLAGS[0];
+
+  const selectedDeliveryConfig =
+    activeDeliveryMethods.find((d) => d.methodId === selectedDeliveryMethodId) ||
+    activeDeliveryMethods[0];
+
+  const selectedPaymentConfig =
+    activePaymentMethods.find((p) => p.methodId === selectedPaymentMethodId) || null;
+  const selectedPaymentOption = selectedPaymentConfig?.code || null;
+
+  const selectedPickupHubObj =
+    activePickupHubs.find((h) => h.name === selectedHubName) || activePickupHubs[0] || null;
+
   const handleGoToReviewPage = () => {
-    if (!selectedPaymentOption) {
+    if (!selectedPaymentConfig || selectedPaymentConfig.comingSoon) {
       setPaymentSelectionWarning(true);
       paymentSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
@@ -318,74 +396,62 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
     navigateStep('review');
   };
 
-  const currentCountry =
-    COUNTRIES_WITH_FLAGS.find((c) => c.code === selectedCountryCode) ||
-    COUNTRIES_WITH_FLAGS[0];
-
-  const totalUnits = items.reduce((sum, i) => sum + i.quantity, 0);
-  const itemsSubtotal = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
-  const itemsOriginalTotal = items.reduce(
-    (sum, i) => sum + Math.max(i.originalPrice, i.price) * i.quantity,
-    0
-  );
-  const storefrontDealSavings = Math.max(0, itemsOriginalTotal - itemsSubtotal);
-
   const activeCoupon =
     effectiveCoupons.find((c) => c.id === selectedCouponId) || effectiveCoupons[0];
 
-  // Coupon discount in LKR
-  const couponDiscountAmount = useMemo(() => {
-    if (itemsSubtotal <= 0 || activeCoupon.type === 'none') return 0;
-    if (itemsSubtotal < activeCoupon.minSpend) return 0;
-    if (activeCoupon.type === 'flat') {
-      return Math.min(Math.round(itemsSubtotal * 0.5), activeCoupon.value);
-    }
-    if (activeCoupon.type === 'percent') {
-      const raw = Math.round((itemsSubtotal * activeCoupon.value) / 100);
-      return Math.min(activeCoupon.maxCap, raw);
-    }
-    return 0;
-  }, [itemsSubtotal, activeCoupon]);
+  const pricing = useMemo(
+    () =>
+      calculateCheckoutPricing({
+        items,
+        coupon: activeCoupon,
+        deliveryMethod: selectedDeliveryConfig,
+        pickupHub: selectedPickupHubObj,
+        paymentMethod: selectedPaymentConfig,
+        settings: storefrontSettings,
+        baseCountryShippingLkr: currentCountry.baseShippingLkr,
+        freeShippingVoucherApplied,
+        redeemCoins: redeemBuyKitCoins,
+        userCoinsBalance,
+        applyWalletBalance,
+        userWalletBalanceLkr,
+      }),
+    [
+      items,
+      activeCoupon,
+      selectedDeliveryConfig,
+      selectedPickupHubObj,
+      selectedPaymentConfig,
+      storefrontSettings,
+      currentCountry.baseShippingLkr,
+      freeShippingVoucherApplied,
+      redeemBuyKitCoins,
+      userCoinsBalance,
+      applyWalletBalance,
+      userWalletBalanceLkr,
+    ]
+  );
 
-  // BuyKit Coins cashback deduction
-  const coinsDiscountAmount = useMemo(() => {
-    if (!redeemBuyKitCoins || itemsSubtotal <= 0) return 0;
-    return Math.min(1250, Math.round(itemsSubtotal * 0.1));
-  }, [redeemBuyKitCoins, itemsSubtotal]);
-
-  // Shipping fee calculation
-  const baseShippingFee = currentCountry.baseShippingLkr;
-  const deliveryFeeAmount = useMemo(() => {
-    if (itemsSubtotal <= 0) return 0;
-    if (deliveryMethod === 'pickup_hub') return 0;
-    if (deliveryMethod === 'express') {
-      return currentCountry.code === 'LK' ? 450 : baseShippingFee + 600;
-    }
-    return freeShippingVoucherApplied ? 0 : baseShippingFee;
-  }, [itemsSubtotal, deliveryMethod, freeShippingVoucherApplied, currentCountry, baseShippingFee]);
-
-  const hubCollectionBonus = deliveryMethod === 'pickup_hub' && itemsSubtotal > 0 ? 150 : 0;
-
-  // Capped voucher total so net item spend never drops below Rs. 0 and math matches 100%
-  const vouchersDiscountTotal = Math.min(
+  const {
+    totalUnits,
+    itemsOriginalTotal,
     itemsSubtotal,
-    couponDiscountAmount + coinsDiscountAmount + hubCollectionBonus
-  );
-
-  // Platform Fee (Daraz checkout standard line item)
-  const platformFeeAmount = itemsSubtotal > 0 ? 29 : 0;
-
-  const finalPayableAmount = Math.max(
-    0,
-    itemsSubtotal - vouchersDiscountTotal + deliveryFeeAmount + platformFeeAmount
-  );
-
-  const totalCombinedSavings =
-    storefrontDealSavings +
-    vouchersDiscountTotal +
-    (deliveryMethod === 'standard' && freeShippingVoucherApplied && itemsSubtotal > 0
-      ? baseShippingFee
-      : 0);
+    couponDiscountAmount,
+    storefrontDealSavings,
+    coinsDiscountAmount,
+    coinsRedeemedCount,
+    deliveryBaseFee,
+    deliveryFeeAmount,
+    deliveryRebateAmount,
+    vouchersAndRebatesTotal,
+    platformFeeAmount,
+    taxAmount,
+    paymentAdjustmentSigned,
+    walletCreditApplied,
+    finalPayableAmount,
+    totalCombinedSavings,
+    estimatedCoinsEarned,
+    meetsMinOrder,
+  } = pricing;
 
   const handleApplyCustomCoupon = () => {
     const clean = customCouponInput.trim().toUpperCase();
@@ -400,62 +466,53 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
     }
   };
 
-  const handleSelectPaymentType = (opt: CheckoutPaymentMethodKey) => {
-    if (opt === 'koko_installments') return; // Disabled (Coming Soon)
-    setSelectedPaymentOption(opt);
+  const handleSelectPaymentConfig = (cfg: PaymentMethodConfig) => {
+    if (cfg.comingSoon || !cfg.enabled) return;
+    setSelectedPaymentMethodId(cfg.methodId);
     setPaymentSelectionWarning(false);
     setGatewayError('');
-    if (opt === 'cod') {
-      onSelectPaymentMethod('cod');
-    } else {
-      onSelectPaymentMethod('card_express');
-    }
+    onSelectPaymentMethod(cfg.code);
   };
 
   const selectedCardObj =
     savedCards.find((c) => c.id === selectedCardId) || savedCards[0];
 
   const paymentMethodLabel = useMemo(() => {
-    if (!selectedPaymentOption) return 'Not Selected';
-    if (selectedPaymentOption === 'cod') return 'Cash on Delivery (COD)';
-    if (selectedPaymentOption === 'koko_installments')
-      return 'Koko / BuyKit PayLater (Coming Soon)';
-    if (selectedPaymentOption === 'lanka_qr') return 'LankaQR / Instant Bank QR';
-    if (selectedCardObj) {
+    if (!selectedPaymentConfig) return 'Not Selected';
+    if (selectedPaymentConfig.code === 'card_express' && selectedCardObj) {
       return `${selectedCardObj.brand} ${selectedCardObj.cardType} (•••• ${selectedCardObj.last4})`;
     }
-    return 'Credit / Debit Card';
-  }, [selectedPaymentOption, selectedCardObj]);
+    return selectedPaymentConfig.name;
+  }, [selectedPaymentConfig, selectedCardObj]);
 
   const deliveryMethodLabel = useMemo(() => {
-    if (deliveryMethod === 'pickup_hub') {
-      return `BuyKit Pickup Hub (${selectedHubName})`;
+    if (!selectedDeliveryConfig) return selectedHubName || 'Standard Islandwide Courier';
+    if (selectedDeliveryConfig.isPickupHub) {
+      return `${selectedDeliveryConfig.name} (${selectedPickupHubObj?.name || selectedHubName})`;
     }
-    if (deliveryMethod === 'express') {
-      return 'Priority 24h Express Courier';
-    }
-    return freeShippingVoucherApplied
-      ? 'Standard Courier (Free Shipping)'
-      : 'Standard Islandwide Courier';
-  }, [deliveryMethod, selectedHubName, freeShippingVoucherApplied]);
+    return deliveryFeeAmount === 0 && deliveryBaseFee > 0
+      ? `${selectedDeliveryConfig.name} (Free Shipping)`
+      : selectedDeliveryConfig.name;
+  }, [selectedDeliveryConfig, selectedPickupHubObj, selectedHubName, deliveryFeeAmount, deliveryBaseFee]);
 
-  const handleCompletePayHereSuccessCallback = async (
+  const dispatchConfirmedOrder = async (
     completedOrderId: string,
-    paymentReferenceId?: string
+    paymentReferenceId: string,
+    resolvedPaymentLabel: string
   ) => {
-    const resolvedPaymentId = paymentReferenceId || `PH-${Date.now().toString().slice(-8)}`;
-    const resolvedPaymentLabel = `${paymentMethodLabel} · Paid (#${completedOrderId})`;
-
     const snapshotDetails: OrderPlacedConfirmationDetails = {
       orderId: completedOrderId,
-      paymentId: resolvedPaymentId,
+      paymentId: paymentReferenceId,
       amountPaid: finalPayableAmount,
       originalTotal: itemsOriginalTotal,
       totalSavings: totalCombinedSavings,
-      couponCode: activeCoupon.code,
-      couponDiscount: vouchersDiscountTotal,
+      couponCode: activeCoupon?.code || 'NO_COUPON',
+      couponDiscount: vouchersAndRebatesTotal,
       deliveryFee: deliveryFeeAmount,
       platformFee: platformFeeAmount,
+      taxAmount,
+      walletCreditApplied,
+      paymentAdjustmentSigned,
       deliveryMethodLabel,
       paymentMethodLabel: resolvedPaymentLabel,
       recipientName: fullName || 'BuyKit Customer',
@@ -473,13 +530,29 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
 
     await onConfirmCheckoutOrder({
       finalPayableAmount,
-      couponCode: activeCoupon.code,
-      couponDiscount: vouchersDiscountTotal,
+      couponCode: activeCoupon?.code || 'NO_COUPON',
+      couponDiscount: vouchersAndRebatesTotal + walletCreditApplied,
       deliveryFee: deliveryFeeAmount,
       deliveryMethodLabel,
+      paymentMethodCode: selectedPaymentConfig?.code || 'card_express',
       paymentMethodLabel: resolvedPaymentLabel,
+      coinsRedeemedCount,
+      coinsDiscountAmount,
+      walletCreditApplied,
+      estimatedCoinsEarned,
+      platformFeeAmount,
+      taxAmount,
       suppressAutoRedirect: true,
     });
+  };
+
+  const handleCompletePayHereSuccessCallback = async (
+    completedOrderId: string,
+    paymentReferenceId?: string
+  ) => {
+    const resolvedPaymentId = paymentReferenceId || `PH-${Date.now().toString().slice(-8)}`;
+    const resolvedPaymentLabel = `${paymentMethodLabel} · Paid (#${completedOrderId})`;
+    await dispatchConfirmedOrder(completedOrderId, resolvedPaymentId, resolvedPaymentLabel);
   };
 
   // Detect PayHere return_url callback (?payment=success&orderId=...)
@@ -495,10 +568,13 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
         amountPaid: finalPayableAmount,
         originalTotal: itemsOriginalTotal,
         totalSavings: totalCombinedSavings,
-        couponCode: activeCoupon.code,
-        couponDiscount: vouchersDiscountTotal,
+        couponCode: activeCoupon?.code || 'NO_COUPON',
+        couponDiscount: vouchersAndRebatesTotal,
         deliveryFee: deliveryFeeAmount,
         platformFee: platformFeeAmount,
+        taxAmount,
+        walletCreditApplied,
+        paymentAdjustmentSigned,
         deliveryMethodLabel,
         paymentMethodLabel: `${paymentMethodLabel} · PayHere Paid (#${callbackOrderId})`,
         recipientName: fullName || 'BuyKit Customer',
@@ -518,10 +594,13 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
     finalPayableAmount,
     itemsOriginalTotal,
     totalCombinedSavings,
-    activeCoupon.code,
-    vouchersDiscountTotal,
+    activeCoupon,
+    vouchersAndRebatesTotal,
     deliveryFeeAmount,
     platformFeeAmount,
+    taxAmount,
+    walletCreditApplied,
+    paymentAdjustmentSigned,
     deliveryMethodLabel,
     paymentMethodLabel,
     fullName,
@@ -533,7 +612,14 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
   ]);
 
   const handlePlaceOrder = async () => {
-    if (!selectedPaymentOption) {
+    if (!meetsMinOrder) {
+      setGatewayError(
+        `Minimum order subtotal is ${formatLKR(storefrontSettings.minOrderAmountLkr)}.`
+      );
+      return;
+    }
+
+    if (!selectedPaymentConfig) {
       navigateStep('payment');
       setPaymentSelectionWarning(true);
       return;
@@ -544,47 +630,29 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
       return;
     }
 
-    // Cash on Delivery (COD)
-    if (selectedPaymentOption === 'cod') {
-      const codOrderId = `BK-COD-${Date.now().toString().slice(-6)}`;
-      const snapshotDetails: OrderPlacedConfirmationDetails = {
-        orderId: codOrderId,
-        paymentId: `COD-${Date.now().toString().slice(-6)}`,
-        amountPaid: finalPayableAmount,
-        originalTotal: itemsOriginalTotal,
-        totalSavings: totalCombinedSavings,
-        couponCode: activeCoupon.code,
-        couponDiscount: vouchersDiscountTotal,
-        deliveryFee: deliveryFeeAmount,
-        platformFee: platformFeeAmount,
-        deliveryMethodLabel,
-        paymentMethodLabel,
-        recipientName: fullName || 'BuyKit Customer',
-        shippingAddressText: `${shippingAddress}, ${cityDistrict} (${postalCode})`,
-        phoneText: phone,
-        itemsSnapshot: [...items],
-        placedAtText: new Date().toLocaleString('en-LK', {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        }),
-      };
-
-      setOrderPlacedModalData(snapshotDetails);
-
-      await onConfirmCheckoutOrder({
-        finalPayableAmount,
-        couponCode: activeCoupon.code,
-        couponDiscount: vouchersDiscountTotal,
-        deliveryFee: deliveryFeeAmount,
-        deliveryMethodLabel,
-        paymentMethodLabel,
-        suppressAutoRedirect: true,
-      });
+    if (selectedPaymentConfig.comingSoon) {
+      setGatewayError(`${selectedPaymentConfig.name} is Coming Soon. Please choose another payment method.`);
       return;
     }
 
-    if (selectedPaymentOption === 'koko_installments') {
-      setGatewayError('Koko / BuyKit PayLater is Coming Soon. Please choose another payment method.');
+    // If 100% covered by Coins/Wallet/Vouchers, OR COD / Bank Transfer / Custom method -> instant confirmation
+    const requiresOnlineGateway =
+      finalPayableAmount > 0 &&
+      (selectedPaymentConfig.code === 'card_express' || selectedPaymentConfig.code === 'lanka_qr');
+
+    if (!requiresOnlineGateway) {
+      const orderRef =
+        selectedPaymentConfig.code === 'cod'
+          ? `BK-COD-${Date.now().toString().slice(-6)}`
+          : `BK-PAY-${Date.now().toString().slice(-6)}`;
+      const refPrefix =
+        finalPayableAmount <= 0
+          ? 'WALLET'
+          : selectedPaymentConfig.code === 'cod'
+          ? 'COD'
+          : 'CUSTOM';
+      const payRef = `${refPrefix}-${Date.now().toString().slice(-6)}`;
+      await dispatchConfirmedOrder(orderRef, payRef, paymentMethodLabel);
       return;
     }
 
@@ -612,7 +680,7 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
 
       setPayhereIntent(intent);
 
-      if (intent.hasLiveMerchantConfig && window.payhere && selectedPaymentOption === 'card_express') {
+      if (intent.hasLiveMerchantConfig && window.payhere && selectedPaymentConfig.code === 'card_express') {
         launchOfficialPayHerePopup(intent, {
           onSuccess: async (completedOrderId) => {
             await handleCompletePayHereSuccessCallback(completedOrderId);
@@ -941,14 +1009,14 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
                 ))}
               </div>
 
-              {/* Delivery Option Strip inside Package Card */}
+              {/* Delivery Option Strip inside Package Card (100% Admin-Configurable) */}
               <div className="border-t border-slate-100 bg-slate-50/70 px-3.5 py-3 sm:px-4">
                 <div className="mb-2 flex items-center justify-between text-xs">
                   <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
                     <Truck className="h-3.5 w-3.5 text-[#F85606]" />
                     Delivery Option
                   </span>
-                  {deliveryMethod === 'standard' && (
+                  {selectedDeliveryConfig?.code === 'standard' && (
                     <button
                       type="button"
                       onClick={() => setFreeShippingVoucherApplied((prev) => !prev)}
@@ -960,64 +1028,78 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                  <button
-                    type="button"
-                    onClick={() => setDeliveryMethod('standard')}
-                    className={`flex items-center justify-between rounded-lg border px-2.5 py-2 text-left text-xs transition-all ${
-                      deliveryMethod === 'standard'
-                        ? 'border-[#F85606] bg-[#FFF5F0]'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
-                    }`}
-                  >
-                    <div>
-                      <p className="font-bold text-slate-900">Standard</p>
-                      <p className="text-[10px] text-slate-500">2–4 days</p>
-                    </div>
-                    <span className="font-mono text-[11px] font-extrabold text-[#F85606] tabular-nums">
-                      {freeShippingVoucherApplied ? 'Free' : formatLKR(baseShippingFee)}
-                    </span>
-                  </button>
+                  {activeDeliveryMethods.map((method) => {
+                    const isPicked = selectedDeliveryConfig?.methodId === method.methodId;
+                    const methodFeeLabel = (() => {
+                      if (method.feeType === 'free') return 'Free';
+                      if (method.code === 'standard' && freeShippingVoucherApplied) return 'Free';
+                      if (
+                        method.freeOverLkr > 0 &&
+                        itemsSubtotal >= method.freeOverLkr &&
+                        method.code !== 'express'
+                      ) {
+                        return 'Free';
+                      }
+                      if (method.feeType === 'percent') {
+                        return formatLKR(Math.round((itemsSubtotal * method.feeValue) / 100));
+                      }
+                      return formatLKR(method.feeValue);
+                    })();
 
-                  <button
-                    type="button"
-                    onClick={() => setDeliveryMethod('express')}
-                    className={`flex items-center justify-between rounded-lg border px-2.5 py-2 text-left text-xs transition-all ${
-                      deliveryMethod === 'express'
-                        ? 'border-[#F85606] bg-[#FFF5F0]'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
-                    }`}
-                  >
-                    <div>
-                      <p className="font-bold text-slate-900">Priority 24h</p>
-                      <p className="text-[10px] text-slate-500">Next-day dispatch</p>
-                    </div>
-                    <span className="font-mono text-[11px] font-extrabold text-slate-900 tabular-nums">
-                      {formatLKR(currentCountry.code === 'LK' ? 450 : baseShippingFee + 600)}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setDeliveryMethod('pickup_hub')}
-                    className={`flex items-center justify-between rounded-lg border px-2.5 py-2 text-left text-xs transition-all ${
-                      deliveryMethod === 'pickup_hub'
-                        ? 'border-[#F85606] bg-[#FFF5F0]'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="min-w-0 pr-1">
-                      <p className="truncate font-bold text-slate-900">Pickup Hub</p>
-                      <p className="truncate text-[10px] text-emerald-700">-Rs. 150 Rebate</p>
-                    </div>
-                    <span className="font-mono text-[11px] font-extrabold text-emerald-700 tabular-nums">
-                      Free
-                    </span>
-                  </button>
+                    return (
+                      <button
+                        key={method.methodId}
+                        type="button"
+                        onClick={() => setSelectedDeliveryMethodId(method.methodId)}
+                        className={`flex items-center justify-between rounded-lg border px-2.5 py-2 text-left text-xs transition-all ${
+                          isPicked
+                            ? 'border-[#F85606] bg-[#FFF5F0]'
+                            : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="min-w-0 pr-1">
+                          <p className="truncate font-bold text-slate-900">{method.name}</p>
+                          <p className="truncate text-[10px] text-slate-500">
+                            {method.rebateLkr > 0
+                              ? `-Rs. ${method.rebateLkr} Rebate · ${method.etaText}`
+                              : method.etaText}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 font-mono text-[11px] font-extrabold tabular-nums ${
+                            methodFeeLabel === 'Free' ? 'text-emerald-700' : 'text-slate-900'
+                          }`}
+                        >
+                          {methodFeeLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
+
+                {/* Pickup Hub Selector when a Pickup Hub Delivery Method is active */}
+                {selectedDeliveryConfig?.isPickupHub && activePickupHubs.length > 0 && (
+                  <div className="mt-2.5 rounded-lg border border-emerald-200 bg-emerald-50/60 p-2.5">
+                    <label className="mb-1 block text-[11px] font-bold text-emerald-900">
+                      Select BuyKit Pickup Hub
+                    </label>
+                    <select
+                      value={selectedPickupHubObj?.name || ''}
+                      onChange={(e) => onSelectHubName?.(e.target.value)}
+                      className="w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-[#F85606] focus:outline-none"
+                    >
+                      {activePickupHubs.map((hub) => (
+                        <option key={hub.hubId} value={hub.name}>
+                          {hub.name} ({hub.city}) · {hub.rebateLkr > 0 ? `-Rs. ${hub.rebateLkr} Rebate` : 'Free'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* 3. STORE VOUCHERS, PROMO CODE & BUYKIT COINS */}
+            {/* 3. STORE VOUCHERS, PROMO CODE, BUYKIT COINS & WALLET */}
             <div className="rounded-xl border border-slate-200/90 bg-white px-3.5 py-3 shadow-2xs sm:px-4">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
@@ -1089,7 +1171,7 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
                       type="text"
                       value={customCouponInput}
                       onChange={(e) => setCustomCouponInput(e.target.value)}
-                      placeholder="Enter promo code (e.g. BUYKIT5000)"
+                      placeholder="Enter promo code (e.g. MEGA2500)"
                       className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 uppercase focus:border-[#F85606] focus:outline-none"
                     />
                     <button
@@ -1103,35 +1185,82 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
                 </div>
               )}
 
-              {/* BuyKit Coins Toggle Row */}
+              {/* BuyKit Coins Toggle Row (Live Balance & Exchange Rate) */}
               <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
                 <div className="flex items-center gap-1.5 text-slate-700">
                   <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-                  <span className="font-semibold">Use BuyKit Coins (1,250)</span>
+                  <span className="font-semibold">
+                    Use BuyKit Coins ({userCoinsBalance.toLocaleString('en-LK')})
+                  </span>
                 </div>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={redeemBuyKitCoins}
+                  disabled={userCoinsBalance <= 0}
                   onClick={() => setRedeemBuyKitCoins((prev) => !prev)}
-                  className="inline-flex items-center gap-2"
+                  className="inline-flex items-center gap-2 disabled:opacity-50"
                 >
                   <span className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
-                    {redeemBuyKitCoins ? `-${formatLKR(coinsDiscountAmount)}` : 'Rs. 0'}
+                    {redeemBuyKitCoins && coinsDiscountAmount > 0
+                      ? `-${formatLKR(coinsDiscountAmount)}`
+                      : 'Rs. 0'}
                   </span>
                   <span
                     className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors ${
-                      redeemBuyKitCoins ? 'bg-[#F85606]' : 'bg-slate-300'
+                      redeemBuyKitCoins && userCoinsBalance > 0 ? 'bg-[#F85606]' : 'bg-slate-300'
                     }`}
                   >
                     <span
                       className={`mt-0.5 inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                        redeemBuyKitCoins ? 'translate-x-4.5' : 'translate-x-0.5'
+                        redeemBuyKitCoins && userCoinsBalance > 0 ? 'translate-x-4.5' : 'translate-x-0.5'
                       }`}
                     />
                   </span>
                 </button>
               </div>
+
+              {/* BuyKit Wallet Balance Toggle Row (Shown when user has Wallet LKR credit) */}
+              {userWalletBalanceLkr > 0 && (
+                <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
+                  <div className="flex items-center gap-1.5 text-slate-700">
+                    <Wallet className="h-3.5 w-3.5 text-emerald-600" />
+                    <span className="font-semibold">
+                      Apply Wallet Credit ({formatLKR(userWalletBalanceLkr)})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={applyWalletBalance}
+                    onClick={() => setApplyWalletBalance((prev) => !prev)}
+                    className="inline-flex items-center gap-2"
+                  >
+                    <span className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
+                      {applyWalletBalance && walletCreditApplied > 0
+                        ? `-${formatLKR(walletCreditApplied)}`
+                        : 'Rs. 0'}
+                    </span>
+                    <span
+                      className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors ${
+                        applyWalletBalance ? 'bg-emerald-600' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          applyWalletBalance ? 'translate-x-4.5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {storefrontSettings.checkoutHelperText && (
+                <p className="mt-2.5 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+                  {storefrontSettings.checkoutHelperText}
+                </p>
+              )}
             </div>
           </div>
         ) : checkoutStep === 'payment' ? (
@@ -1192,180 +1321,182 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
               )}
 
               <div role="radiogroup" aria-label="Payment Methods" className="divide-y divide-slate-100">
-                {/* Option 1: Credit / Debit Card */}
-                <div className={selectedPaymentOption === 'card_express' ? 'bg-[#FFF9F6]' : ''}>
-                  <label className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3.5 sm:px-4">
-                    <input
-                      type="radio"
-                      name="checkout-payment-method"
-                      value="card_express"
-                      checked={selectedPaymentOption === 'card_express'}
-                      onChange={() => handleSelectPaymentType('card_express')}
-                      className="sr-only"
-                    />
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#FFF3EB] text-[#F85606]">
-                        <CreditCard className="h-4.5 w-4.5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p className="text-xs font-extrabold text-slate-950 sm:text-sm">
-                            Credit / Debit Card
-                          </p>
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-700">
-                            VISA / MC
-                          </span>
+                {activePaymentMethods.map((method) => {
+                  const isSelected = selectedPaymentConfig?.methodId === method.methodId;
+                  const adjustmentBadge = (() => {
+                    if (method.adjustmentType === 'none' || method.adjustmentValue <= 0) return null;
+                    if (method.adjustmentType === 'fee_flat') {
+                      return `+${formatLKR(method.adjustmentValue)} Fee`;
+                    }
+                    if (method.adjustmentType === 'fee_percent') {
+                      return `+${method.adjustmentValue}% Fee`;
+                    }
+                    if (method.adjustmentType === 'discount_flat') {
+                      return `-${formatLKR(method.adjustmentValue)} OFF`;
+                    }
+                    return `-${method.adjustmentValue}% OFF`;
+                  })();
+
+                  if (method.comingSoon) {
+                    return (
+                      <div
+                        key={method.methodId}
+                        aria-disabled="true"
+                        className="flex cursor-not-allowed items-center justify-between gap-3 bg-slate-50/70 px-3.5 py-3.5 opacity-60 grayscale sm:px-4"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-500">
+                            <CalendarClock className="h-4.5 w-4.5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="text-xs font-extrabold text-slate-600 sm:text-sm">
+                                {method.name}
+                              </p>
+                              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-extrabold text-slate-600 uppercase">
+                                {method.badgeText || 'Coming Soon'}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-slate-400">
+                              {method.subtitle}
+                            </p>
+                          </div>
                         </div>
-                        <p className="mt-0.5 text-[11px] text-slate-500">
-                          {selectedCardObj
-                            ? `${selectedCardObj.brand} •••• ${selectedCardObj.last4} · PayHere 3D-Secure`
-                            : 'Instant 3D-Secure LKR payment'}
-                        </p>
+                        <DarazRadioCircle checked={false} disabled />
                       </div>
-                    </div>
-                    <DarazRadioCircle checked={selectedPaymentOption === 'card_express'} />
-                  </label>
+                    );
+                  }
 
-                  {/* Saved Cards Radio Sub-List when Card is selected */}
-                  {selectedPaymentOption === 'card_express' && savedCards.length > 0 && (
-                    <div className="border-t border-orange-100 bg-slate-50/80 px-3.5 py-2.5 sm:px-4">
-                      <div className="mb-1.5 flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-slate-700">
-                          Choose Saved Card
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onOpenSettingsTab('cards')}
-                          className="text-[11px] font-bold text-[#F85606] hover:underline"
-                        >
-                          Manage Cards
-                        </button>
-                      </div>
-                      <div className="space-y-1.5">
-                        {savedCards.map((card) => {
-                          const isPicked = card.id === (selectedCardObj?.id || '');
-                          return (
-                            <label
-                              key={card.id}
-                              className={`flex cursor-pointer items-center justify-between rounded-lg border px-3 py-2 transition-colors ${
-                                isPicked
-                                  ? 'border-[#F85606] bg-white'
-                                  : 'border-slate-200 bg-white/70 hover:border-slate-300'
-                              }`}
-                            >
-                              <input
-                                type="radio"
-                                name="checkout-saved-card"
-                                value={card.id}
-                                checked={isPicked}
-                                onChange={() => setSelectedCardId(card.id)}
-                                className="sr-only"
-                              />
-                              <div className="flex items-center gap-2">
-                                <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white uppercase">
-                                  {card.brand}
-                                </span>
-                                <span className="font-mono text-xs font-bold text-slate-900">
-                                  •••• {card.last4}
-                                </span>
-                                <span className="text-[11px] text-slate-500">
-                                  {card.bankName} · Exp {card.expiry}
-                                </span>
-                              </div>
-                              <DarazRadioCircle checked={isPicked} />
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Option 2: Cash on Delivery */}
-                <label
-                  className={`flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3.5 sm:px-4 ${
-                    selectedPaymentOption === 'cod' ? 'bg-[#FFF9F6]' : ''
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="checkout-payment-method"
-                    value="cod"
-                    checked={selectedPaymentOption === 'cod'}
-                    onChange={() => handleSelectPaymentType('cod')}
-                    className="sr-only"
-                  />
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+                  const iconNode =
+                    method.code === 'cod' ? (
                       <Wallet className="h-4.5 w-4.5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-extrabold text-slate-950 sm:text-sm">
-                        Cash on Delivery
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-slate-500">
-                        Pay in LKR cash when your package arrives
-                      </p>
-                    </div>
-                  </div>
-                  <DarazRadioCircle checked={selectedPaymentOption === 'cod'} />
-                </label>
-
-                {/* Option 3: LankaQR */}
-                <label
-                  className={`flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3.5 sm:px-4 ${
-                    selectedPaymentOption === 'lanka_qr' ? 'bg-[#FFF9F6]' : ''
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="checkout-payment-method"
-                    value="lanka_qr"
-                    checked={selectedPaymentOption === 'lanka_qr'}
-                    onChange={() => handleSelectPaymentType('lanka_qr')}
-                    className="sr-only"
-                  />
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
+                    ) : method.code === 'lanka_qr' ? (
                       <QrCode className="h-4.5 w-4.5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-extrabold text-slate-950 sm:text-sm">
-                        LankaQR / Bank App Scan
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-slate-500">
-                        BOC, People&apos;s, Sampath, Q+, Solo, FriMi or Genie
-                      </p>
-                    </div>
-                  </div>
-                  <DarazRadioCircle checked={selectedPaymentOption === 'lanka_qr'} />
-                </label>
+                    ) : method.code === 'card_express' ? (
+                      <CreditCard className="h-4.5 w-4.5" />
+                    ) : (
+                      <Landmark className="h-4.5 w-4.5" />
+                    );
 
-                {/* Option 4: Koko PayLater (Disabled Coming Soon) */}
-                <div
-                  aria-disabled="true"
-                  className="flex cursor-not-allowed items-center justify-between gap-3 bg-slate-50/70 px-3.5 py-3.5 opacity-60 grayscale sm:px-4"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-500">
-                      <CalendarClock className="h-4.5 w-4.5" />
+                  const iconStyle =
+                    method.code === 'cod'
+                      ? 'bg-emerald-50 text-emerald-600'
+                      : method.code === 'lanka_qr'
+                      ? 'bg-amber-50 text-amber-600'
+                      : method.code === 'card_express'
+                      ? 'bg-[#FFF3EB] text-[#F85606]'
+                      : 'bg-blue-50 text-blue-600';
+
+                  return (
+                    <div key={method.methodId} className={isSelected ? 'bg-[#FFF9F6]' : ''}>
+                      <label className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3.5 sm:px-4">
+                        <input
+                          type="radio"
+                          name="checkout-payment-method"
+                          value={method.methodId}
+                          checked={isSelected}
+                          onChange={() => handleSelectPaymentConfig(method)}
+                          className="sr-only"
+                        />
+                        <div className="flex min-w-0 items-center gap-3">
+                          <div
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${iconStyle}`}
+                          >
+                            {iconNode}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="text-xs font-extrabold text-slate-950 sm:text-sm">
+                                {method.name}
+                              </p>
+                              {method.badgeText && (
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-700">
+                                  {method.badgeText}
+                                </span>
+                              )}
+                              {adjustmentBadge && (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-extrabold ${
+                                    adjustmentBadge.startsWith('-')
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {adjustmentBadge}
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-slate-500">
+                              {method.code === 'card_express' && selectedCardObj
+                                ? `${selectedCardObj.brand} •••• ${selectedCardObj.last4} · PayHere 3D-Secure`
+                                : method.subtitle}
+                            </p>
+                          </div>
+                        </div>
+                        <DarazRadioCircle checked={isSelected} />
+                      </label>
+
+                      {method.code === 'card_express' && isSelected && savedCards.length > 0 && (
+                        <div className="border-t border-orange-100 bg-slate-50/80 px-3.5 py-2.5 sm:px-4">
+                          <div className="mb-1.5 flex items-center justify-between">
+                            <span className="text-[11px] font-bold text-slate-700">
+                              Choose Saved Card
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onOpenSettingsTab('cards')}
+                              className="text-[11px] font-bold text-[#F85606] hover:underline"
+                            >
+                              Manage Cards
+                            </button>
+                          </div>
+                          <div className="space-y-1.5">
+                            {savedCards.map((card) => {
+                              const isPicked = card.id === (selectedCardObj?.id || '');
+                              return (
+                                <label
+                                  key={card.id}
+                                  className={`flex cursor-pointer items-center justify-between rounded-lg border px-3 py-2 transition-colors ${
+                                    isPicked
+                                      ? 'border-[#F85606] bg-white'
+                                      : 'border-slate-200 bg-white/70 hover:border-slate-300'
+                                  }`}
+                                >
+                                  <input
+                                    type="radio"
+                                    name="checkout-saved-card"
+                                    value={card.id}
+                                    checked={isPicked}
+                                    onChange={() => setSelectedCardId(card.id)}
+                                    className="sr-only"
+                                  />
+                                  <div className="flex items-center gap-2">
+                                    <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white uppercase">
+                                      {card.brand}
+                                    </span>
+                                    <span className="font-mono text-xs font-bold text-slate-900">
+                                      •••• {card.last4}
+                                    </span>
+                                    <span className="text-[11px] text-slate-500">
+                                      {card.bankName} · Exp {card.expiry}
+                                    </span>
+                                  </div>
+                                  <DarazRadioCircle checked={isPicked} />
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {method.code !== 'card_express' && isSelected && method.instructions && (
+                        <div className="border-t border-orange-100 bg-slate-50/80 px-3.5 py-2 text-[11px] text-slate-600 sm:px-4">
+                          {method.instructions}
+                        </div>
+                      )}
                     </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-xs font-extrabold text-slate-600 sm:text-sm">
-                          Koko / BuyKit PayLater (3x 0%)
-                        </p>
-                        <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-extrabold text-slate-600 uppercase">
-                          Coming Soon
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-slate-400">
-                        3x interest-free installments coming soon
-                      </p>
-                    </div>
-                  </div>
-                  <DarazRadioCircle checked={false} disabled />
-                </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1492,11 +1623,12 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
                       {paymentMethodLabel}
                     </p>
                     <p className="mt-0.5 text-[11px] text-slate-500">
-                      {selectedPaymentOption === 'cod'
-                        ? 'Pay cash in LKR when your package arrives'
-                        : selectedPaymentOption === 'lanka_qr'
-                        ? 'Opens official LANKAQR scan-to-pay modal on Place Order'
-                        : 'Instant 3D-Secure LKR verification'}
+                      {selectedPaymentConfig?.instructions ||
+                        (selectedPaymentOption === 'cod'
+                          ? 'Pay cash in LKR when your package arrives'
+                          : selectedPaymentOption === 'lanka_qr'
+                          ? 'Opens official LANKAQR scan-to-pay modal on Place Order'
+                          : 'Instant 3D-Secure LKR verification')}
                     </p>
                   </div>
                 </div>
@@ -1541,18 +1673,20 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
 
                 <div className="flex items-center justify-between text-slate-600">
                   <span>
-                    Vouchers
+                    Vouchers &amp; Coins
                     {couponDiscountAmount > 0 && activeCoupon.code !== 'NO_COUPON'
                       ? ` (${activeCoupon.code})`
+                      : deliveryRebateAmount > 0
+                      ? ' (Incl. Hub Rebate)'
                       : ''}
                   </span>
                   <span
                     className={`font-mono font-semibold tabular-nums ${
-                      vouchersDiscountTotal > 0 ? 'text-[#F85606]' : 'text-slate-900'
+                      vouchersAndRebatesTotal > 0 ? 'text-[#F85606]' : 'text-slate-900'
                     }`}
                   >
-                    {vouchersDiscountTotal > 0
-                      ? `- ${formatLKR(vouchersDiscountTotal)}`
+                    {vouchersAndRebatesTotal > 0
+                      ? `- ${formatLKR(vouchersAndRebatesTotal)}`
                       : 'Rs. 0'}
                   </span>
                 </div>
@@ -1560,13 +1694,11 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
                 <div className="flex items-center justify-between text-slate-600">
                   <span>Shipping Fee</span>
                   <span className="flex items-center gap-1.5 font-mono font-semibold tabular-nums">
-                    {deliveryMethod === 'standard' &&
-                      freeShippingVoucherApplied &&
-                      baseShippingFee > 0 && (
-                        <span className="text-[11px] text-slate-400 line-through">
-                          {formatLKR(baseShippingFee)}
-                        </span>
-                      )}
+                    {deliveryFeeAmount === 0 && deliveryBaseFee > 0 && (
+                      <span className="text-[11px] text-slate-400 line-through">
+                        {formatLKR(deliveryBaseFee)}
+                      </span>
+                    )}
                     <span className={deliveryFeeAmount === 0 ? 'text-emerald-700' : 'text-slate-900'}>
                       {deliveryFeeAmount === 0 ? 'Rs. 0' : formatLKR(deliveryFeeAmount)}
                     </span>
@@ -1574,11 +1706,53 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between text-slate-600">
-                  <span>Platform Fee</span>
+                  <span>
+                    Platform Fee
+                    {storefrontSettings.platformFeeType === 'percent'
+                      ? ` (${storefrontSettings.platformFeeValue}%)`
+                      : ''}
+                  </span>
                   <span className="font-mono font-semibold text-slate-900 tabular-nums">
                     {formatLKR(platformFeeAmount)}
                   </span>
                 </div>
+
+                {taxAmount > 0 && (
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Tax / VAT ({storefrontSettings.taxPercent}%)</span>
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {formatLKR(taxAmount)}
+                    </span>
+                  </div>
+                )}
+
+                {paymentAdjustmentSigned !== 0 && (
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>
+                      {paymentAdjustmentSigned > 0
+                        ? `Payment Gateway Fee (${selectedPaymentConfig?.name || 'Method'})`
+                        : `Payment Method Discount (${selectedPaymentConfig?.name || 'Method'})`}
+                    </span>
+                    <span
+                      className={`font-mono font-semibold tabular-nums ${
+                        paymentAdjustmentSigned < 0 ? 'text-emerald-700' : 'text-slate-900'
+                      }`}
+                    >
+                      {paymentAdjustmentSigned < 0
+                        ? `- ${formatLKR(Math.abs(paymentAdjustmentSigned))}`
+                        : formatLKR(paymentAdjustmentSigned)}
+                    </span>
+                  </div>
+                )}
+
+                {walletCreditApplied > 0 && (
+                  <div className="flex items-center justify-between text-emerald-700">
+                    <span>BuyKit Wallet Credit Applied</span>
+                    <span className="font-mono font-semibold tabular-nums">
+                      - {formatLKR(walletCreditApplied)}
+                    </span>
+                  </div>
+                )}
 
                 <div className="border-t border-slate-100 pt-2.5">
                   <div className="flex items-baseline justify-between">
@@ -1589,7 +1763,11 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
                       <span className="font-mono text-base font-extrabold text-[#F85606] tabular-nums sm:text-lg">
                         {formatLKR(finalPayableAmount)}
                       </span>
-                      <p className="text-[10px] text-slate-400">VAT included, where applicable</p>
+                      <p className="text-[10px] text-slate-400">
+                        {estimatedCoinsEarned > 0
+                          ? `Earn +${estimatedCoinsEarned.toLocaleString('en-LK')} BuyKit Coins on order`
+                          : 'VAT included, where applicable'}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -1605,6 +1783,13 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
       {items.length > 0 && (
         <div className="shrink-0 border-t border-slate-200 bg-white px-3 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(15,23,42,0.08)] sm:px-5">
           <div className="mx-auto w-full max-w-2xl space-y-2">
+            {!meetsMinOrder && (
+              <div className="rounded-lg bg-red-50 px-3 py-1.5 text-[11px] font-semibold text-red-700">
+                Minimum order amount is {formatLKR(storefrontSettings.minOrderAmountLkr)}. Add{' '}
+                {formatLKR(storefrontSettings.minOrderAmountLkr - itemsSubtotal)} more to proceed.
+              </div>
+            )}
+
             {checkoutStep === 'review' && !currentUser && (
               <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900">
                 <span className="inline-flex items-center gap-1.5 font-semibold">
@@ -1640,8 +1825,9 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
             {checkoutStep === 'delivery' ? (
               <button
                 type="button"
+                disabled={!meetsMinOrder}
                 onClick={() => navigateStep('payment')}
-                className="flex w-full items-center justify-between rounded-xl bg-[#F85606] px-5 py-3.5 text-sm font-extrabold text-white shadow-md transition-all hover:bg-[#d94800] active:scale-[0.99] sm:text-base"
+                className="flex w-full items-center justify-between rounded-xl bg-[#F85606] px-5 py-3.5 text-sm font-extrabold text-white shadow-md transition-all hover:bg-[#d94800] active:scale-[0.99] disabled:opacity-50 sm:text-base"
               >
                 <span>Continue to Payment</span>
                 <span className="font-mono text-base font-extrabold tabular-nums sm:text-lg">
@@ -1651,8 +1837,9 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
             ) : checkoutStep === 'payment' ? (
               <button
                 type="button"
+                disabled={!meetsMinOrder}
                 onClick={handleGoToReviewPage}
-                className="flex w-full items-center justify-between rounded-xl bg-[#F85606] px-5 py-3.5 text-sm font-extrabold text-white shadow-md transition-all hover:bg-[#d94800] active:scale-[0.99] sm:text-base"
+                className="flex w-full items-center justify-between rounded-xl bg-[#F85606] px-5 py-3.5 text-sm font-extrabold text-white shadow-md transition-all hover:bg-[#d94800] active:scale-[0.99] disabled:opacity-50 sm:text-base"
               >
                 <span>Continue to Review</span>
                 <span className="font-mono text-base font-extrabold tabular-nums sm:text-lg">
@@ -1662,7 +1849,7 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
             ) : (
               <button
                 type="button"
-                disabled={checkoutSubmitting || creatingIntent}
+                disabled={!meetsMinOrder || checkoutSubmitting || creatingIntent}
                 onClick={handlePlaceOrder}
                 className="flex w-full items-center justify-between rounded-xl bg-[#F85606] px-5 py-3.5 text-sm font-extrabold text-white shadow-md transition-all hover:bg-[#d94800] active:scale-[0.99] disabled:opacity-60 sm:text-base"
               >
@@ -1988,6 +2175,10 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
                     ? 'LANKAQR Payment Verified'
                     : orderPlacedModalData.paymentId.startsWith('COD')
                     ? 'Cash on Delivery Confirmed'
+                    : orderPlacedModalData.paymentId.startsWith('WALLET')
+                    ? 'Coins & Wallet Balance Paid'
+                    : orderPlacedModalData.paymentId.startsWith('CUSTOM')
+                    ? 'Order Payment Confirmed'
                     : 'PayHere Payment Callback Verified'}
                 </span>
               </span>
@@ -2109,6 +2300,41 @@ export const DarazAliCheckoutView: React.FC<DarazAliCheckoutViewProps> = ({
                     {formatLKR(orderPlacedModalData.platformFee)}
                   </span>
                 </div>
+
+                {(orderPlacedModalData.taxAmount || 0) > 0 && (
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span className="font-sans">Tax / VAT</span>
+                    <span className="font-bold text-slate-900">
+                      {formatLKR(orderPlacedModalData.taxAmount || 0)}
+                    </span>
+                  </div>
+                )}
+
+                {(orderPlacedModalData.paymentAdjustmentSigned || 0) !== 0 && (
+                  <div
+                    className={`flex items-center justify-between ${
+                      (orderPlacedModalData.paymentAdjustmentSigned || 0) < 0
+                        ? 'text-emerald-700'
+                        : 'text-amber-700'
+                    }`}
+                  >
+                    <span className="font-sans">Payment Method Adjustment</span>
+                    <span className="font-bold">
+                      {(orderPlacedModalData.paymentAdjustmentSigned || 0) < 0
+                        ? `- ${formatLKR(Math.abs(orderPlacedModalData.paymentAdjustmentSigned || 0))}`
+                        : `+ ${formatLKR(orderPlacedModalData.paymentAdjustmentSigned || 0)}`}
+                    </span>
+                  </div>
+                )}
+
+                {(orderPlacedModalData.walletCreditApplied || 0) > 0 && (
+                  <div className="flex items-center justify-between text-emerald-700">
+                    <span className="font-sans">Wallet Balance Used</span>
+                    <span className="font-bold">
+                      - {formatLKR(orderPlacedModalData.walletCreditApplied || 0)}
+                    </span>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between border-t border-slate-100 pt-2.5">
                   <div>
