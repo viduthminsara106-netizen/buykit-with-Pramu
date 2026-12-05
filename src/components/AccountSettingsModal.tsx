@@ -174,28 +174,7 @@ export interface SavedPaymentCard {
   isDefault: boolean;
 }
 
-export const INITIAL_SAVED_CARDS: SavedPaymentCard[] = [
-  {
-    id: 'card_visa_4242',
-    brand: 'Visa',
-    cardType: 'Credit',
-    last4: '4242',
-    holderName: 'PRAMU BUYKIT MEMBER',
-    expiry: '08/29',
-    bankName: 'Commercial Bank Visa Platinum',
-    isDefault: true,
-  },
-  {
-    id: 'card_mc_8891',
-    brand: 'Mastercard',
-    cardType: 'Debit',
-    last4: '8891',
-    holderName: 'PRAMU BUYKIT MEMBER',
-    expiry: '11/28',
-    bankName: 'Sampath Bank World Mastercard',
-    isDefault: false,
-  },
-];
+export const INITIAL_SAVED_CARDS: SavedPaymentCard[] = [];
 
 export type SettingsTabKey = 'profile' | 'address' | 'country_language' | 'cards';
 

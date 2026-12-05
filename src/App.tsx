@@ -1004,19 +1004,19 @@ function StorefrontApp() {
     }
     return {};
   });
-  const [fullName, setFullName] = useState(() => savedProfileInit.fullName || 'Pramu BuyKit Member');
-  const [userEmail, setUserEmail] = useState(() => savedProfileInit.userEmail || 'shopper@buykit.lk');
-  const [phone, setPhone] = useState(() => savedProfileInit.phone || '+94 77 123 4567');
+  const [fullName, setFullName] = useState(() => savedProfileInit.fullName || '');
+  const [userEmail, setUserEmail] = useState(() => savedProfileInit.userEmail || '');
+  const [phone, setPhone] = useState(() => savedProfileInit.phone || '');
   const [secondaryPhone, setSecondaryPhone] = useState(
-    () => savedProfileInit.secondaryPhone || '+94 71 987 6543'
+    () => savedProfileInit.secondaryPhone || ''
   );
   const [shippingAddress, setShippingAddress] = useState(
-    () => savedProfileInit.shippingAddress || 'No. 42, Galle Road, Colombo 03'
+    () => savedProfileInit.shippingAddress || ''
   );
   const [cityDistrict, setCityDistrict] = useState(
-    () => savedProfileInit.cityDistrict || 'Colombo 03 · Western Province'
+    () => savedProfileInit.cityDistrict || ''
   );
-  const [postalCode, setPostalCode] = useState(() => savedProfileInit.postalCode || '00300');
+  const [postalCode, setPostalCode] = useState(() => savedProfileInit.postalCode || '');
   const [addressLabel, setAddressLabel] = useState<'Home' | 'Office'>(
     savedProfileInit.addressLabel === 'Office' ? 'Office' : 'Home'
   );
@@ -1044,7 +1044,7 @@ function StorefrontApp() {
     } catch {
       // ignore storage errors
     }
-    return INITIAL_SAVED_CARDS;
+    return [];
   });
   const [accountSubPageResetSignal, setAccountSubPageResetSignal] = useState<number>(0);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState<boolean>(false);
@@ -5772,8 +5772,10 @@ function StorefrontApp() {
             : 'px-3 py-4 sm:px-6 lg:px-8'
         }`}
       >
-        {/* Animated Bottom Notification Popup in English for App Download */}
+      {/* Animated Bottom Notification Popup in English for App Download (Hidden on Desktop) */}
+      <div className="hidden sm:block">
         <PWAInstallButton variant="floating" searchQuery={searchQuery} />
+      </div>
 
         {/* Global Search Bar + Icon-Only Filter Button (Pinned to Top on Search Page; Hidden on Account, Cart & Checkout Tabs) */}
         {activeBottomTab !== 'account' &&
